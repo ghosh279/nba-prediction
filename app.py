@@ -2,7 +2,7 @@ import streamlit as st
 import pandas as pd
 
 from data import get_player_gamelog_with_fallback, MIN_GAMES
-from model import train_model, predict_next_game, get_metrics_table
+from model import train_model, predict_next_game
 
 
 st.title("NBA Player Performance Predictor")
@@ -22,7 +22,7 @@ def load_player_models(player_name, season):
     return models, df, season_used
 
 
-player_name = st.text_input("Player Name", placeholder="e.g. Stephen Curry")
+player_name = st.text_input("Player Name", placeholder="e.g. LeBron James")
 season = st.selectbox("Season", ["2025-26", "2024-25", "2023-24"])
 
 st.subheader("Next Game Info")
@@ -78,13 +78,6 @@ if st.button("Predict"):
             with col3:
                 st.metric("Steals", results["Steals"])
                 st.metric("Field Goal %", f"{results['Field Goal %'] * 100:.1f}%")
-
-            st.subheader("Model Evaluation (Test Set)")
-            st.write(
-                "Baseline = predict the player's last 5-game average. "
-                "Lower MAE is better."
-            )
-            st.dataframe(get_metrics_table(models), use_container_width=True)
 
             st.subheader("Last 10 Games")
             recent = df[
