@@ -79,10 +79,7 @@ if st.button("Predict"):
                 st.metric("Field Goal %", f"{results['Field Goal %'] * 100:.1f}%")
 
             st.subheader("Model Evaluation")
-            st.write(
-                "Baseline = last 5-game average. "
-                "Lower MAE is better. Improvement = baseline MAE - model MAE."
-            )
+            
 
             metrics_df = get_metrics_table(models)
             st.dataframe(metrics_df, use_container_width=True)
