@@ -4,6 +4,8 @@ from sklearn.metrics import mean_absolute_error
 
 MIN_GAMES = 5
 
+# one model per stat
+# target = actual column name, baseline = last 5 game average feature
 STAT_CONFIG = {
     "pts": {"target": "PTS", "baseline": "last_5_pts", "label": "Points"},
     "reb": {"target": "REB", "baseline": "last_5_reb", "label": "Rebounds"},
@@ -15,12 +17,13 @@ STAT_CONFIG = {
 
 
 def engineer_features(df):
+    # add features from past games only
     df = df.copy()
     df = df.sort_values("GAME_DATE", ascending=True).reset_index(drop=True)
 
     df["MIN"] = pd.to_numeric(df["MIN"], errors="coerce").fillna(0)
 
-    # shift(1) so rolling stats only use past games
+    # shift(1) means do not include the current game in the average
     df["last_5_pts"] = df["PTS"].shift(1).rolling(window=5, min_periods=1).mean()
     df["last_10_pts"] = df["PTS"].shift(1).rolling(window=10, min_periods=1).mean()
 
@@ -39,6 +42,7 @@ def engineer_features(df):
     df["last_5_fg"] = df["FG_PCT"].shift(1).rolling(window=5, min_periods=1).mean()
     df["last_10_fg"] = df["FG_PCT"].shift(1).rolling(window=10, min_periods=1).mean()
 
+    # home games have "vs." in the matchup column
     df["is_home"] = df["MATCHUP"].apply(lambda x: 1 if "vs." in x else 0)
 
     df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"])
@@ -49,14 +53,16 @@ def engineer_features(df):
     return df
 
 
-def train_single_model(df, features, target, baseline_col):
-    data = df.dropna(subset=[target]).copy()
+def train_single_model(df, features, target_col, baseline_col):
+    # train one gradient boosting model for one stat
+    data = df.dropna(subset=[target_col]).copy()
 
+    # fill missing feature values with the median
     for col in features + [baseline_col]:
         data[col] = data[col].fillna(data[col].median())
 
     X = data[features]
-    y = data[target]
+    y = data[target_col]
     baseline = data[baseline_col]
 
     model = GradientBoostingRegressor(
@@ -65,6 +71,7 @@ def train_single_model(df, features, target, baseline_col):
         random_state=42,
     )
 
+    # if there are very few games, just train on all of them
     if len(data) < MIN_GAMES:
         model.fit(X, y)
         model_preds = model.predict(X)
@@ -72,6 +79,7 @@ def train_single_model(df, features, target, baseline_col):
         baseline_mae = mean_absolute_error(y, baseline)
         return model, model_mae, baseline_mae
 
+    # time-based split: first 80% train, last 20% test
     split_index = int(len(data) * 0.8)
     split_index = max(1, min(split_index, len(data) - 1))
 
@@ -85,51 +93,58 @@ def train_single_model(df, features, target, baseline_col):
 
     model_preds = model.predict(X_test)
     model_mae = mean_absolute_error(y_test, model_preds)
+
+    # baseline guess = last 5 game average
     baseline_mae = mean_absolute_error(y_test, baseline_test)
 
     return model, model_mae, baseline_mae
 
 
 def train_model(df):
+    # train all 6 models and return them in a dictionary
     df = engineer_features(df)
 
-    base_features = ["is_home", "rest_days", "avg_min"]
+    game_features = ["is_home", "rest_days", "avg_min"]
     models = {}
 
-    for key, config in STAT_CONFIG.items():
-        prefix = key if key != "fg" else "fg"
-        features = [f"last_5_{prefix}", f"last_10_{prefix}"] + base_features
+    for stat_key, stat_info in STAT_CONFIG.items():
+        features = [
+            f"last_5_{stat_key}",
+            f"last_10_{stat_key}",
+        ] + game_features
 
         model, model_mae, baseline_mae = train_single_model(
             df,
             features,
-            config["target"],
-            config["baseline"],
+            stat_info["target"],
+            stat_info["baseline"],
         )
 
-        models[key] = {
+        models[stat_key] = {
             "model": model,
             "model_mae": model_mae,
             "baseline_mae": baseline_mae,
             "features": features,
-            "label": config["label"],
+            "label": stat_info["label"],
         }
 
     return models, df
 
 
 def get_metrics_table(models):
+    # make a table for the streamlit app
     rows = []
 
-    for key in STAT_CONFIG:
-        info = models[key]
-        improvement = info["baseline_mae"] - info["model_mae"]
+    for stat_key in STAT_CONFIG:
+        stat_info = models[stat_key]
+        improvement = stat_info["baseline_mae"] - stat_info["model_mae"]
+
         rows.append(
             {
-                "Stat": info["label"],
-                "Model MAE": round(info["model_mae"], 3),
-                "Baseline MAE": round(info["baseline_mae"], 3),
-                "Improvement": round(improvement, 3),
+                "Stat": stat_info["label"],
+                "Model MAE": round(stat_info["model_mae"], 2),
+                "Baseline MAE": round(stat_info["baseline_mae"], 2),
+                "Improvement": round(improvement, 2),
             }
         )
 
@@ -137,10 +152,12 @@ def get_metrics_table(models):
 
 
 def predict_next_game(models, df, is_home, rest_days, minutes):
+    # use the most recent game row plus user inputs for the next game
     df = engineer_features(df)
-    last_row = df.iloc[-1]
+    last_game = df.iloc[-1]
 
-    base = {
+    # these come from the app sliders
+    next_game_inputs = {
         "is_home": is_home,
         "rest_days": rest_days,
         "avg_min": minutes,
@@ -148,28 +165,29 @@ def predict_next_game(models, df, is_home, rest_days, minutes):
 
     results = {}
 
-    for key, config in STAT_CONFIG.items():
-        info = models[key]
-        model = info["model"]
-        features = info["features"]
+    for stat_key, stat_info in STAT_CONFIG.items():
+        model = models[stat_key]["model"]
+        features = models[stat_key]["features"]
 
+        # build one row of input data for the model
         input_row = {}
         for feature in features:
-            if feature in base:
-                input_row[feature] = base[feature]
+            if feature in next_game_inputs:
+                input_row[feature] = next_game_inputs[feature]
             else:
-                input_row[feature] = last_row[feature]
+                input_row[feature] = last_game[feature]
 
         pred = model.predict(pd.DataFrame([input_row]))[0]
 
-        if key in ["blk", "stl"]:
+        # blocks and steals cannot be negative
+        if stat_key in ["blk", "stl"]:
             pred = max(0, pred)
 
-        if key == "fg":
+        if stat_key == "fg":
             pred = round(float(pred), 3)
         else:
             pred = round(float(pred), 1)
 
-        results[config["label"]] = pred
+        results[stat_info["label"]] = pred
 
     return results
