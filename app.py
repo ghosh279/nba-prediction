@@ -1,8 +1,18 @@
 import streamlit as st
+from nba_api.stats.static import players
 
-from data import get_player_gamelog_with_fallback, get_player_display_name, MIN_GAMES
+from data import get_player_gamelog_with_fallback, MIN_GAMES
 from model import train_model, predict_next_game, get_metrics_table
 
+
+def get_player_display_name(player_name):
+    # use the official nba name so "lebron james" shows as "LeBron James"
+    matches = players.find_players_by_full_name(player_name)
+
+    if not matches:
+        return player_name.title()
+
+    return matches[0]["full_name"]
 
 # Show the title and description
 st.title("NBA Player Performance Predictor")
