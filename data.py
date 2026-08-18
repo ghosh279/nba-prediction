@@ -18,6 +18,16 @@ def get_player_id(player_name):
     return matches[0]["id"]
 
 
+def get_player_display_name(player_name):
+    # use the official nba name so "lebron james" shows as "LeBron James"
+    matches = players.find_players_by_full_name(player_name)
+
+    if not matches:
+        return player_name.title()
+
+    return matches[0]["full_name"]
+
+
 def get_player_gamelog(player_name, season=DEFAULT_SEASON):
     # download one player's game log for a season
     player_id = get_player_id(player_name)

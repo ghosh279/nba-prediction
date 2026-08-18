@@ -1,6 +1,6 @@
 import streamlit as st
 
-from data import get_player_gamelog_with_fallback, MIN_GAMES
+from data import get_player_gamelog_with_fallback, get_player_display_name, MIN_GAMES
 from model import train_model, predict_next_game, get_metrics_table
 
 
@@ -95,9 +95,11 @@ if st.button("Predict"):
 
     else:
 
+        display_name = get_player_display_name(player_name)
+
         # Show a loading message while getting the data
         with st.spinner(
-            f"Getting {player_name}'s game data..."
+            f"Getting {display_name}'s game data..."
         ):
 
             models, df, season_used = load_player_models(
@@ -110,7 +112,7 @@ if st.button("Predict"):
         if models is None:
 
             st.error(
-                f"Not enough games found for {player_name}. "
+                f"Not enough games found for {display_name}. "
                 "Try another player or an earlier season."
             )
 
@@ -144,7 +146,7 @@ if st.button("Predict"):
 
             # Show the predicted stats
             st.subheader(
-                f"Predicted Stats for {player_name}"
+                f"Predicted Stats for {display_name}"
             )
 
 
