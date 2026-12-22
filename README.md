@@ -1,5 +1,7 @@
 # NBA Win Probability
 
+**Try the app: [nba-win-prob.streamlit.app](https://nba-win-prob.streamlit.app/)**
+
 This project estimates the chance that the home team wins an NBA game, before it starts and after every play. It uses the score, the time left, team strength, recent form, missing players, rest and team fouls.
 
 It is a learning project. It is not a betting tool, it is not affiliated with the NBA, and it will not match ESPN's win probability model.
