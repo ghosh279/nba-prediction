@@ -9,7 +9,7 @@ It is a learning project. It is not a betting tool, it is not affiliated with th
 - **Replay past game:** pick any game from the 2025-26 regular season and see how each team's chance of winning changed after every play.
 - **Pre-game forecast:** pick two teams and who is out, and see who is favored.
 - **Standings:** current standings with each team's Elo rating and recent form.
-- **Live game:** follow one of today's games. It updates every 20 seconds and saves each prediction so it can be checked later. This only works on your own computer because the NBA site blocks cloud servers.
+- **Live game:** follow one of today's games. It updates every 20 seconds and saves each prediction so it can be checked later. Live scores and injuries come from ESPN because the NBA site times out on cloud servers.
 
 ## Results
 
@@ -122,4 +122,4 @@ python -m src.data sql
 - Testing used one season, so results could differ in other years.
 - It only uses regular season games, not playoffs.
 - It will not beat professional models.
-- `nba_api` uses unofficial NBA endpoints that can change or stop working.
+- The NBA and ESPN data comes from unofficial endpoints that can change or stop working.

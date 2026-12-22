@@ -1,4 +1,3 @@
-import importlib.util
 import sys
 from pathlib import Path
 
@@ -10,6 +9,14 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from src.data import (
+    eastern_now,
+    get_live_game,
+    get_todays_games,
+    nba_today,
+    save_live_prediction,
+    simple_name,
+)
 from src.features import PREGAME_FEATURES, WIN_FEATURES, add_pregame, pregame_row
 
 DEPLOY = ROOT / "data" / "deploy"
@@ -246,57 +253,54 @@ def show_standings():
     )
 
 
-@st.cache_data(ttl=300)
-def inactive_players(game_id):
-    from src.data import get_inactive_players
+# saved for 15 seconds so many visitors do not all call espn
+@st.cache_data(ttl=15, show_spinner=False)
+def todays_games():
+    games = get_todays_games()
+    if len(games) == 0:
+        return games
+    # skips all star games
+    known = games["home_team"].isin(teams.index) & games["away_team"].isin(teams.index)
+    return games[known].set_index("game_id", drop=False)
 
-    return get_inactive_players(game_id)
+
+@st.cache_data(ttl=15, show_spinner=False)
+def live_game(game):
+    return get_live_game(game)
 
 
-def live_pregame(game):
-    # ratings and who is out for one of todays games
-    from src.data import nba_today
-
-    inactive = inactive_players(game["game_id"])
-    out, rest, names = {}, {}, {}
+def live_pregame(game, out_names):
+    # team strength, rest and who is out for one of todays games
+    value, rest, names = {}, {}, {}
     for side in ["home", "away"]:
         team = teams.loc[game[f"{side}_team"]]
         roster = players[players["team_id"] == team["team_id"]]
-        # use the last game until the nba posts who is out
-        is_out = roster["player_id"].isin(inactive) if inactive else roster["missed_last_game"]
-        out[side] = roster.loc[is_out | roster["left_team"], "value"].sum()
+        is_out = roster["player"].map(simple_name).isin(out_names)
+        value[side] = roster.loc[is_out | roster["left_team"], "value"].sum()
         names[side] = roster.loc[is_out & ~roster["left_team"], "player"].tolist()
         days = (pd.Timestamp(nba_today()) - pd.Timestamp(team["last_game"])).days
         rest[side] = min(max(days, 0), 7)
     row = pregame_row(
         teams.loc[game["home_team"]],
         teams.loc[game["away_team"]],
-        out["home"],
-        out["away"],
+        value["home"],
+        value["away"],
         rest["home"],
         rest["away"],
     )
-    return row, names, bool(inactive)
+    return row, names
 
 
 @st.fragment(run_every=20)
 def show_live_game(game_id):
     # runs again every 20 seconds
-    from src.data import (
-        eastern_now,
-        get_live_plays,
-        get_todays_games,
-        save_live_prediction,
-    )
-
     try:
-        games = get_todays_games().set_index("game_id", drop=False)
-        game = games.loc[game_id].to_dict()
-        row, names, posted = live_pregame(game)
-        plays = get_live_plays(game)
+        game = todays_games().loc[game_id].to_dict()
+        plays, out_names = live_game(game)
     except Exception as error:
-        st.warning(f"The NBA site did not answer, trying again soon ({type(error).__name__}).")
+        st.warning(f"ESPN did not answer, trying again soon ({type(error).__name__}).")
         return
+    row, names = live_pregame(game, out_names)
 
     home, away = game["home_team"], game["away_team"]
     st.subheader(f"{away} at {home}: {game['status']}")
@@ -313,23 +317,22 @@ def show_live_game(game_id):
     left, right = st.columns(2)
     left.metric(f"{home} win probability", f"{prob:.0%}")
     right.metric(f"{away} win probability", f"{1 - prob:.0%}")
-    source = "NBA inactive list" if posted else "missed the last game, tonight's list is not out yet"
     for side, team in [("away", away), ("home", home)]:
-        st.caption(f"{team} out ({source}): {', '.join(names[side]) or 'no regular players'}")
+        st.caption(f"{team} regular players out: {', '.join(names[side]) or 'none'}")
 
     if len(plays) > 0:
         winner = None
-        if game["state"] == 3:
+        if game["state"] == "post":
             winner = home if last["home_score"] > last["away_score"] else away
         st.altair_chart(win_chart(plays, home, away, winner), width="stretch")
         show_plays(plays.iloc[::-1], home, away)
 
     # save each live prediction so it can be checked later
-    if game["state"] == 2 and len(plays) > 0:
+    if game["state"] == "in" and len(plays) > 0:
         save_live_prediction(
             {
                 "time": eastern_now().isoformat(timespec="seconds"),
-                "game_id": game_id,
+                "game_date": game["game_date"],
                 "home_team": home,
                 "away_team": away,
                 "period": int(last["period"]),
@@ -339,21 +342,14 @@ def show_live_game(game_id):
                 "home_prob": round(float(prob), 4),
             }
         )
-    st.caption(f"Updated {eastern_now():%I:%M:%S %p} ET")
+    st.caption(f"Updated {eastern_now():%I:%M:%S %p} ET with live data from ESPN")
 
 
 def show_live():
-    from src.data import get_todays_games, update_app_files
-
-    if st.sidebar.button("Update ratings and standings"):
-        with st.spinner("Getting the latest results"):
-            update_app_files()
-        st.rerun()
-
     st.write("Follow one of today's games. The page updates every 20 seconds.")
     st.caption(f"Team ratings go through {teams['as_of'].iloc[0]}.")
     try:
-        games = get_todays_games().set_index("game_id")
+        games = todays_games()
     except Exception as error:
         st.warning(f"Could not get today's games ({type(error).__name__}).")
         return
@@ -375,11 +371,8 @@ pages = {
     "Replay past game": show_replay,
     "Pre-game forecast": show_pregame,
     "Standings": show_standings,
+    "Live game": show_live,
 }
-# live mode needs nba_api
-if importlib.util.find_spec("nba_api"):
-    pages["Live game"] = show_live
-
 pages[st.sidebar.selectbox("Mode", list(pages))]()
 
 st.caption(

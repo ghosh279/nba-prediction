@@ -70,14 +70,9 @@ def clean_plays(events, game):
     clock = df["clock"].astype(str).str.extract(r"^PT(?:(\d+)M)?([\d.]+)S$").astype(float)
     df["clock_seconds"] = clock[0].fillna(0) * 60 + clock[1]
 
-    # overtime only counts the time left in that overtime
-    quarters_left = (4 - df["period"]).clip(lower=0)
-    df["seconds_remaining_game"] = quarters_left * 720 + df["clock_seconds"]
-
     # many rows have no score so carry the last one forward
     df["home_score"] = pd.to_numeric(df["scoreHome"], errors="coerce").ffill().fillna(0)
     df["away_score"] = pd.to_numeric(df["scoreAway"], errors="coerce").ffill().fillna(0)
-    df["margin"] = df["home_score"] - df["away_score"]
     return df
 
 
@@ -110,16 +105,25 @@ def add_team_fouls(events_df):
     return df.sort_index()
 
 
-def add_ingame_features(events_df):
-    df = events_df.copy()
+def add_time_and_margin(plays):
+    df = plays.copy()
     period = df["period"]
+
+    # overtime only counts the time left in that overtime
+    quarters_left = (4 - period).clip(lower=0)
+    df["seconds_remaining_game"] = quarters_left * 720 + df["clock_seconds"]
     regular = (period - 1) * 720 + (720 - df["clock_seconds"])
     overtime = 2880 + (period - 5) * 300 + (300 - df["clock_seconds"])
     df["game_elapsed"] = np.where(period <= 4, regular, overtime)
 
     # a lead matters more when there is less time left
+    df["margin"] = df["home_score"] - df["away_score"]
     df["margin_scaled"] = df["margin"] / np.sqrt(df["seconds_remaining_game"] + 1)
+    return df
 
+
+def add_ingame_features(events_df):
+    df = add_time_and_margin(events_df)
     parts = [add_scoring_run(game) for _, game in df.groupby("game_id", sort=False)]
     return add_team_fouls(pd.concat(parts).sort_index())
 

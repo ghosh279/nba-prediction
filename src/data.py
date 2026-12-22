@@ -8,18 +8,18 @@ import random
 import re
 import sys
 import time
+import unicodedata
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import requests
 from nba_api.stats.endpoints import (
-    BoxScoreSummaryV3,
     LeagueGameFinder,
     LeagueGameLog,
     LeagueStandingsV3,
     PlayByPlayV3,
-    ScoreboardV3,
 )
 
 from src.features import (
@@ -32,6 +32,7 @@ from src.features import (
     add_net_rating,
     add_rest,
     add_team_features,
+    add_time_and_margin,
     clean_plays,
     run_elo,
 )
@@ -40,6 +41,10 @@ RAW = Path("data/raw")
 PROCESSED = Path("data/processed")
 DEPLOY = Path("data/deploy")
 LIVE_LOG = Path("data/live_log.csv")
+
+# live games come from espn because the nba site times out on streamlit cloud
+ESPN = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
+ESPN_TEAMS = {"GS": "GSW", "NO": "NOP", "NY": "NYK", "SA": "SAS", "UTAH": "UTA", "WSH": "WAS"}
 
 
 def eastern_now():
@@ -55,12 +60,12 @@ def nba_today():
 # ---- download ----
 
 
-def call_nba(endpoint, tries=5, timeout=60, **kwargs):
+def call_nba(endpoint, tries=5, **kwargs):
     # wait between calls and try again if the nba site blocks us
     for attempt in range(tries):
         try:
             time.sleep(1)
-            return endpoint(timeout=timeout, **kwargs)
+            return endpoint(timeout=60, **kwargs)
         except Exception as error:
             if attempt == tries - 1:
                 raise
@@ -265,38 +270,78 @@ def update_app_files(today=None, out_dir=DEPLOY):
 # ---- live games ----
 
 
+def get_espn(page, **params):
+    response = requests.get(f"{ESPN}/{page}", params=params, timeout=15)
+    response.raise_for_status()
+    return response.json()
+
+
 def get_todays_games(day=None):
-    tables = call_nba(
-        ScoreboardV3, tries=2, timeout=15, game_date=day or nba_today()
-    ).get_data_frames()
-    games, teams = tables[1], tables[2]
-    codes = teams.drop_duplicates("teamTricode").set_index("teamTricode")["teamId"]
-
-    # game code looks like 20261222/TORWAS with the away team first
-    out = pd.DataFrame({"game_id": games["gameId"], "status": games["gameStatusText"]})
-    out["state"] = games["gameStatus"]
-    out["away_team"] = games["gameCode"].str[-6:-3]
-    out["home_team"] = games["gameCode"].str[-3:]
-    for side in ["home", "away"]:
-        out[f"{side}_team_id"] = out[f"{side}_team"].map(codes)
-    return out
-
-
-def get_inactive_players(game_id):
-    tables = call_nba(
-        BoxScoreSummaryV3, tries=2, timeout=15, game_id=game_id
-    ).get_data_frames()
-    return set(tables[5]["personId"])
+    day = day or nba_today()
+    rows = []
+    for event in get_espn("scoreboard", dates=day.replace("-", ""))["events"]:
+        status = event["status"]["type"]
+        row = {"game_id": event["id"], "game_date": day}
+        row["status"] = status["shortDetail"]
+        row["state"] = status["state"]
+        for team in event["competitions"][0]["competitors"]:
+            side = team["homeAway"]
+            name = team["team"]["abbreviation"]
+            row[f"{side}_team"] = ESPN_TEAMS.get(name, name)
+            row[f"{side}_id"] = team["team"]["id"]
+        rows.append(row)
+    return pd.DataFrame(rows)
 
 
-def get_live_plays(game):
-    plays = call_nba(
-        PlayByPlayV3, tries=2, timeout=15, game_id=game["game_id"]
-    ).get_data_frames()[0]
-    if len(plays) == 0:
-        return plays
-    game = {**game, "season": CURRENT_SEASON}
-    return add_ingame_features(clean_plays(plays, game))
+def simple_name(name):
+    # espn and the nba write accents and dots differently
+    name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    return name.lower().replace(".", "").replace("'", "").replace("-", " ")
+
+
+def clock_to_seconds(text):
+    # looks like 5:24 or 39.6
+    minutes, _, seconds = text.rpartition(":")
+    return int(minutes or 0) * 60 + float(seconds)
+
+
+def is_team_foul(kind):
+    kind = kind.lower()
+    skip = ["offensive", "technical", "turnover"]
+    return "foul" in kind and not any(word in kind for word in skip)
+
+
+def get_live_game(game):
+    # returns the plays so far and the names of players who are out
+    data = get_espn("summary", event=game["game_id"])
+    out = set()
+    for team in data.get("injuries", []):
+        for player in team["injuries"]:
+            if player["status"] == "Out":
+                out.add(simple_name(player["athlete"]["displayName"]))
+
+    rows = []
+    for play in data.get("plays", []):
+        foul_team = play.get("team", {}).get("id") if is_team_foul(play["type"]["text"]) else None
+        rows.append(
+            {
+                "period": play["period"]["number"],
+                "clock_seconds": clock_to_seconds(play["clock"]["displayValue"]),
+                "home_score": play["homeScore"],
+                "away_score": play["awayScore"],
+                "home_team_fouls": int(foul_team == game["home_id"]),
+                "away_team_fouls": int(foul_team == game["away_id"]),
+                "description": play.get("text", ""),
+            }
+        )
+    if not rows:
+        return pd.DataFrame(), out
+
+    plays = add_time_and_margin(pd.DataFrame(rows))
+    # count fouls in each quarter and stop at 5 like the training data
+    for col in ["home_team_fouls", "away_team_fouls"]:
+        plays[col] = plays.groupby("period")[col].cumsum().clip(upper=5)
+    return plays, out
 
 
 def save_live_prediction(row):
@@ -305,15 +350,18 @@ def save_live_prediction(row):
 
 
 def score_live_predictions():
-    log = pd.read_csv(LIVE_LOG, dtype={"game_id": str})
+    # the clock can stop so only count each moment once
+    log = pd.read_csv(LIVE_LOG)
+    log = log.drop_duplicates(["game_date", "home_team", "period", "clock_seconds"], keep="last")
     results = download_games(CURRENT_SEASON)
     results = results[results["game_date"] < nba_today()]
-    log = log.merge(results[["game_id", "home_win"]], on="game_id")
+    keys = ["game_date", "home_team", "away_team"]
+    log = log.merge(results[keys + ["home_win"]], on=keys)
     if len(log) == 0:
         print("no finished games in the log yet")
         return
     error = (log["home_prob"] - log["home_win"]) ** 2
-    print(f"{log['game_id'].nunique()} games, {len(log)} predictions, brier {error.mean():.3f}")
+    print(f"{len(log[keys].drop_duplicates())} games, {len(log)} predictions, brier {error.mean():.3f}")
 
 
 # ---- sql ----
