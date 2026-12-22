@@ -68,7 +68,6 @@ LightGBM helps most in the last two minutes. The simple logistic model is better
 | `notebooks/` | Analysis with tables and charts |
 | `app/` | Streamlit app with game replay and pre-game forecast |
 | `scripts/` | Data checks and the training speed test |
-| `legacy/` | My older player stats project |
 
 ## How to run
 
