@@ -136,18 +136,21 @@ def elo_win_prob(home_elo, away_elo):
     return 1 / (1 + 10 ** (-diff / 400))
 
 
-def run_elo(games_df):
+def new_season_elo(ratings):
+    # teams change over the summer so pull everyone toward 1500
+    return {t: elo * SEASON_CARRY + START_ELO * (1 - SEASON_CARRY) for t, elo in ratings.items()}
+
+
+def run_elo(games_df, start=None):
     # returns the elo before each game and each teams rating at the end
     games = games_df.sort_values(["game_date", "game_id"])
-    ratings = {}
+    ratings = dict(start or {})
     rows = []
     season = None
 
     for game in games.itertuples(index=False):
         if season is not None and game.season != season:
-            # teams change over the summer so pull everyone toward 1500
-            for team in ratings:
-                ratings[team] = ratings[team] * SEASON_CARRY + START_ELO * (1 - SEASON_CARRY)
+            ratings = new_season_elo(ratings)
         season = game.season
 
         home_elo = ratings.get(game.home_team_id, START_ELO)

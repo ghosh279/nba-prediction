@@ -8,8 +8,10 @@ It is a learning project. It is not a betting tool, it is not affiliated with th
 
 - **Replay past game:** pick any game from the 2025-26 regular season and see how each team's chance of winning changed after every play.
 - **Pre-game forecast:** pick two teams and who is out, and see who is favored.
-- **Standings:** current standings with each team's Elo rating and recent form.
-- **Live game:** follow one of today's games. It updates every 20 seconds and saves each prediction so it can be checked later. Live scores and injuries come from ESPN because the NBA site times out on cloud servers.
+- **Standings:** current standings with each team's Elo rating and recent form. They update by themselves.
+- **Live game:** follow one of today's games. It updates every 20 seconds and saves each prediction so it can be checked later.
+
+The model was trained on NBA data. The app gets this season's scores, box scores, standings and injuries from ESPN because the NBA site times out on cloud servers. I checked that both sources give the same Elo and net ratings.
 
 ## Results
 
@@ -102,8 +104,8 @@ python -m streamlit run app/app.py
 python -m src.data
 python -m src.model
 
-# update the ratings, players and standings in the app
-python -m src.data update
+# save the starting point the app builds on, only needed once a season
+python -m src.data start
 
 # check saved live predictions against the real results
 python -m src.data score
@@ -118,7 +120,7 @@ python -m src.data sql
 - A player who has been out for more than 10 team games stops counting as missing, because the team's recent results already show it.
 - It does not know who is on the court, foul trouble or injuries during the game.
 - In overtime, time left only counts the current overtime period.
-- The ratings and standings only change when the update command is run. The app shows the date they go up to.
+- Elo and recent form update once a day, so they do not include games being played right now.
 - Testing used one season, so results could differ in other years.
 - It only uses regular season games, not playoffs.
 - It will not beat professional models.

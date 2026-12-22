@@ -1,6 +1,6 @@
 # download nba data, build the tables and run the sql queries
 # python -m src.data          download everything and build the model table
-# python -m src.data update   refresh ratings, players and standings for the app
+# python -m src.data start    save the starting point the app builds on
 # python -m src.data score    check saved live predictions against real results
 # python -m src.data sql      run every query in queries.sql
 import json
@@ -9,7 +9,9 @@ import re
 import sys
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -18,7 +20,6 @@ import requests
 from nba_api.stats.endpoints import (
     LeagueGameFinder,
     LeagueGameLog,
-    LeagueStandingsV3,
     PlayByPlayV3,
 )
 
@@ -34,6 +35,7 @@ from src.features import (
     add_team_features,
     add_time_and_margin,
     clean_plays,
+    new_season_elo,
     run_elo,
 )
 
@@ -42,8 +44,9 @@ PROCESSED = Path("data/processed")
 DEPLOY = Path("data/deploy")
 LIVE_LOG = Path("data/live_log.csv")
 
-# live games come from espn because the nba site times out on streamlit cloud
+# this season comes from espn because the nba site times out on streamlit cloud
 ESPN = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
+ESPN_STANDINGS = "https://site.api.espn.com/apis/v2/sports/basketball/nba/standings"
 ESPN_TEAMS = {"GS": "GSW", "NO": "NOP", "NY": "NYK", "SA": "SAS", "UTAH": "UTA", "WSH": "WAS"}
 
 
@@ -197,83 +200,200 @@ def build_model_table():
     print("saved", table.shape)
 
 
-# ---- files for the app ----
+# ---- starting point for the app ----
 
 
-def update_app_files(today=None, out_dir=DEPLOY):
-    # skip today because games may not be finished
-    today = today or nba_today()
-    seasons = ALL_SEASONS + [CURRENT_SEASON]
+def save_app_start():
+    # elo after last season
+    past = pd.concat([get_games(s) for s in ALL_SEASONS], ignore_index=True)
+    _, ratings = run_elo(past)
+    names = past.drop_duplicates("home_team_id", keep="last").set_index("home_team_id")["home_team"]
+    start = pd.Series(new_season_elo(ratings)).rename(index=names)
+    start.rename_axis("team").reset_index(name="elo").to_parquet(DEPLOY / "start_elo.parquet", index=False)
 
-    # this season is only for ratings and never for training
-    current = download_games(CURRENT_SEASON)
-    current = current[current["game_date"] < today]
-    games = pd.concat([get_games(s) for s in ALL_SEASONS] + [current], ignore_index=True)
-    _, ratings = run_elo(games)
-
-    logs = load_logs("T", seasons)
-    logs = add_net_rating(logs[logs["GAME_DATE"] < today])
-    form = logs.groupby("TEAM_ID").tail(LAST_N_GAMES).groupby("TEAM_ID")
-    teams = form.agg(
-        team=("TEAM_ABBREVIATION", "last"),
-        net_rating=("net_rating", "mean"),
-        last_game=("GAME_DATE", "max"),
-    ).reset_index(names="team_id")
-    teams["elo"] = teams["team_id"].map(ratings)
-    teams["as_of"] = current["game_date"].max()
-
-    standings = call_nba(LeagueStandingsV3, season=CURRENT_SEASON).get_data_frames()[0]
+    # box scores so far, the app gets newer games from espn
+    teams = load_logs("T", [ALL_SEASONS[-1], CURRENT_SEASON])
+    teams = add_net_rating(teams)[["GAME_ID", "TEAM_ID", "net_rating"]]
+    logs = load_logs("P", [ALL_SEASONS[-1], CURRENT_SEASON])
+    logs = logs[logs["GAME_DATE"] < nba_today()].merge(teams, on=["GAME_ID", "TEAM_ID"])
+    # last season only matters for players with few games so far
+    old = logs[logs["season"] != CURRENT_SEASON].groupby("PLAYER_ID").tail(LAST_N_GAMES)
+    logs = pd.concat([old, logs[logs["season"] == CURRENT_SEASON]])
     names = {
-        "TeamID": "team_id",
-        "Conference": "conference",
-        "PlayoffRank": "rank",
-        "TeamCity": "city",
-        "TeamName": "name",
-        "WINS": "wins",
-        "LOSSES": "losses",
-        "WinPCT": "win_pct",
-        "ConferenceGamesBack": "games_back",
-        "L10": "last_10",
-        "strCurrentStreak": "streak",
+        "GAME_DATE": "game_date",
+        "TEAM_ABBREVIATION": "team",
+        "PLAYER_NAME": "player",
+        "MIN": "minutes",
+        "FANTASY_PTS": "value",
+        "net_rating": "net_rating",
+        "season": "season",
     }
-    teams = teams.merge(standings[list(names)].rename(columns=names), on="team_id")
-    teams.to_parquet(out_dir / "teams.parquet", index=False)
-
-    # regular players from each teams last 10 games
-    logs = load_logs("P", seasons)
-    logs = logs[logs["GAME_DATE"] < today]
-    usual = logs.groupby("PLAYER_ID").tail(LAST_N_GAMES).groupby("PLAYER_ID")
-    usual = usual.agg(
-        player=("PLAYER_NAME", "last"),
-        team_now=("TEAM_ID", "last"),
-        minutes=("MIN", "mean"),
-        value=("FANTASY_PTS", "mean"),
-    )
-    this_season = logs[logs["season"] == CURRENT_SEASON]
-    game_number = this_season.groupby("TEAM_ID")["GAME_DATE"].rank("dense", ascending=False)
-    recent = this_season[game_number <= LAST_N_GAMES]
-    players = recent.groupby(["TEAM_ID", "PLAYER_ID"], as_index=False)["GAME_DATE"].max()
-    players.columns = ["team_id", "player_id", "last_played"]
-    players = players.merge(usual, left_on="player_id", right_index=True)
-    players = players[players["minutes"] >= MIN_MINUTES]
-
-    # players who left still count as missing for their old team like in training
-    players["left_team"] = players["team_now"] != players["team_id"]
-    players["missed_last_game"] = players["last_played"] < players["team_id"].map(
-        teams.set_index("team_id")["last_game"]
-    )
-    players = players.sort_values("value", ascending=False)
-    players.to_parquet(out_dir / "players.parquet", index=False)
-    print(f"{len(current)} games this season, app files are current through {teams['as_of'].iloc[0]}")
+    logs[list(names)].rename(columns=names).to_parquet(DEPLOY / "box_scores.parquet", index=False)
+    print(f"saved {len(logs)} rows through {logs['GAME_DATE'].max()}")
 
 
-# ---- live games ----
+# ---- this season from espn ----
 
 
 def get_espn(page, **params):
-    response = requests.get(f"{ESPN}/{page}", params=params, timeout=15)
+    url = page if page.startswith("http") else f"{ESPN}/{page}"
+    response = requests.get(url, params=params, timeout=15)
     response.raise_for_status()
     return response.json()
+
+
+def team_name(team):
+    return ESPN_TEAMS.get(team["abbreviation"], team["abbreviation"])
+
+
+def simple_name(name):
+    # espn and the nba write accents, dots and jr differently
+    name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    name = name.lower().replace(".", "").replace("'", "").replace("-", " ")
+    return re.sub(r" (jr|sr|ii|iii|iv)$", "", name)
+
+
+def get_season_results(today):
+    # every finished regular season game before today
+    first = pd.Period(f"{CURRENT_SEASON[:4]}-10")
+    rows = []
+    for month in pd.period_range(first, pd.Period(today[:7])):
+        for event in get_espn("scoreboard", dates=month.strftime("%Y%m"), limit=500)["events"]:
+            date = pd.Timestamp(event["date"]).tz_convert("America/New_York").date().isoformat()
+            if event["season"]["type"] != 2 or not event["status"]["type"]["completed"]:
+                continue
+            row = {"game_id": event["id"], "season": CURRENT_SEASON, "game_date": date}
+            game = event["competitions"][0]
+            # the nba cup final does not count as a regular season game
+            if any("Cup Championship" in n.get("headline", "") for n in game.get("notes", [])):
+                continue
+            for team in game["competitors"]:
+                side = team["homeAway"]
+                row[f"{side}_team"] = team_name(team["team"])
+                row[f"{side}_pts"] = int(team["score"])
+            rows.append(row)
+    games = pd.DataFrame(rows).drop_duplicates("game_id")
+    games["home_win"] = (games["home_pts"] > games["away_pts"]).astype(int)
+    return games[games["game_date"] < today].sort_values(["game_date", "game_id"])
+
+
+@lru_cache(maxsize=2000)
+def get_box_score(game_id, game_date):
+    # one row per player, finished games do not change so they are kept in memory
+    box = get_espn("summary", event=game_id)["boxscore"]
+    stats, points = {}, {}
+    for team in box["teams"]:
+        stat = {x["name"]: x.get("displayValue", "0") for x in team["statistics"]}
+        shots = int(stat["fieldGoalsMade-fieldGoalsAttempted"].split("-")[1])
+        free_throws = int(stat["freeThrowsMade-freeThrowsAttempted"].split("-")[1])
+        lost = int(stat["totalTurnovers"]) - int(stat["offensiveRebounds"])
+        stats[team_name(team["team"])] = shots + 0.44 * free_throws + lost
+
+    rows = []
+    for team in box["players"]:
+        name = team_name(team["team"])
+        table = team["statistics"][0]
+        for player in table["athletes"]:
+            if not player["stats"]:
+                continue
+            x = dict(zip(table["names"], player["stats"]))
+            if x["MIN"] == "--":
+                continue
+            x = {k: int(x[k]) for k in ["MIN", "PTS", "REB", "AST", "STL", "BLK", "TO"]}
+            points[name] = points.get(name, 0) + x["PTS"]
+            # same fantasy points formula as the nba
+            value = x["PTS"] + 1.2 * x["REB"] + 1.5 * x["AST"] + 3 * (x["STL"] + x["BLK"]) - x["TO"]
+            rows.append(
+                {
+                    "game_date": game_date,
+                    "team": name,
+                    "player": player["athlete"]["displayName"],
+                    "minutes": x["MIN"],
+                    "value": value,
+                    "season": CURRENT_SEASON,
+                }
+            )
+    df = pd.DataFrame(rows)
+    margin = {t: 2 * points[t] - sum(points.values()) for t in points}
+    df["net_rating"] = df["team"].map({t: 100 * margin[t] / stats[t] for t in points})
+    return df
+
+
+def get_standings():
+    rows = []
+    for conference in get_espn(ESPN_STANDINGS, season=int(CURRENT_SEASON[:4]) + 1)["children"]:
+        for entry in conference["standings"]["entries"]:
+            stat = {x["name"]: x.get("displayValue") for x in entry["stats"]}
+            rows.append(
+                {
+                    "team": team_name(entry["team"]),
+                    "full_name": entry["team"]["displayName"],
+                    "conference": conference["abbreviation"],
+                    "rank": int(stat["playoffSeed"]),
+                    "wins": int(stat["wins"]),
+                    "losses": int(stat["losses"]),
+                    "win_pct": stat["winPercent"],
+                    "games_back": stat["gamesBehind"],
+                    "last_10": stat["Last Ten Games"],
+                    "streak": stat["streak"],
+                }
+            )
+    return pd.DataFrame(rows).set_index("team")
+
+
+def get_injured():
+    out = set()
+    for team in get_espn("injuries")["injuries"]:
+        for player in team["injuries"]:
+            if player["status"] == "Out":
+                out.add(simple_name(player["athlete"]["displayName"]))
+    return out
+
+
+def get_current_teams(today):
+    # returns team ratings with standings and the regular players on each team
+    games = get_season_results(today)
+    start = pd.read_parquet(DEPLOY / "start_elo.parquet").set_index("team")["elo"]
+    elo_games = games.rename(columns={"home_team": "home_team_id", "away_team": "away_team_id"})
+    _, ratings = run_elo(elo_games, start.to_dict())
+
+    # last 10 games of each team
+    sides = []
+    for side in ["home", "away"]:
+        part = games[["game_id", "game_date", f"{side}_team"]]
+        sides.append(part.rename(columns={f"{side}_team": "team"}))
+    recent = pd.concat(sides).sort_values(["game_date", "game_id"]).groupby("team").tail(LAST_N_GAMES)
+
+    # only ask espn for games that are not in the saved file
+    logs = pd.read_parquet(DEPLOY / "box_scores.parquet")
+    logs = logs[logs["game_date"] < today]
+    new = recent[recent["game_date"] > logs["game_date"].max()].drop_duplicates("game_id")
+    with ThreadPoolExecutor(8) as pool:
+        boxes = list(pool.map(get_box_score, new["game_id"], new["game_date"]))
+    logs = pd.concat([logs, *boxes], ignore_index=True)
+    logs["key"] = logs["player"].map(simple_name)
+
+    recent = logs.merge(recent[["team", "game_date"]], on=["team", "game_date"])
+    teams = get_standings()
+    teams["elo"] = pd.Series(ratings)
+    form = recent.drop_duplicates(["team", "game_date"]).groupby("team")
+    teams["net_rating"] = form["net_rating"].mean()
+    teams["last_game"] = form["game_date"].max()
+
+    usual = logs.groupby("key").tail(LAST_N_GAMES).groupby("key").agg(
+        player=("player", "last"),
+        team_now=("team", "last"),
+        minutes=("minutes", "mean"),
+        value=("value", "mean"),
+    )
+    players = recent[["team", "key"]].drop_duplicates().merge(usual, left_on="key", right_index=True)
+    players = players[players["minutes"] >= MIN_MINUTES]
+    # players who left still count as missing for their old team like in training
+    players["left_team"] = players["team_now"] != players["team"]
+    return teams, players.sort_values("value", ascending=False), games["game_date"].max()
+
+
+# ---- live games ----
 
 
 def get_todays_games(day=None):
@@ -284,19 +404,15 @@ def get_todays_games(day=None):
         row = {"game_id": event["id"], "game_date": day}
         row["status"] = status["shortDetail"]
         row["state"] = status["state"]
+        # skip all star games
+        if event["season"]["type"] == 1 or "All-Star" in event["name"]:
+            continue
         for team in event["competitions"][0]["competitors"]:
             side = team["homeAway"]
-            name = team["team"]["abbreviation"]
-            row[f"{side}_team"] = ESPN_TEAMS.get(name, name)
+            row[f"{side}_team"] = team_name(team["team"])
             row[f"{side}_id"] = team["team"]["id"]
         rows.append(row)
     return pd.DataFrame(rows)
-
-
-def simple_name(name):
-    # espn and the nba write accents and dots differently
-    name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
-    return name.lower().replace(".", "").replace("'", "").replace("-", " ")
 
 
 def clock_to_seconds(text):
@@ -353,8 +469,7 @@ def score_live_predictions():
     # the clock can stop so only count each moment once
     log = pd.read_csv(LIVE_LOG)
     log = log.drop_duplicates(["game_date", "home_team", "period", "clock_seconds"], keep="last")
-    results = download_games(CURRENT_SEASON)
-    results = results[results["game_date"] < nba_today()]
+    results = get_season_results(nba_today())
     keys = ["game_date", "home_team", "away_team"]
     log = log.merge(results[keys + ["home_win"]], on=keys)
     if len(log) == 0:
@@ -408,7 +523,7 @@ if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else "build"
     steps = {
         "build": build_model_table,
-        "update": update_app_files,
+        "start": save_app_start,
         "score": score_live_predictions,
         "sql": run_all_queries,
     }
