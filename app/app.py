@@ -132,6 +132,7 @@ def show_plays(plays, home, away):
             home: plays["home_score"].astype(int),
             f"{away} fouls": plays["away_team_fouls"].astype(int),
             f"{home} fouls": plays["home_team_fouls"].astype(int),
+            f"{away} win %": ((1 - plays["prob_home"]) * 100).round(1),
             f"{home} win %": (plays["prob_home"] * 100).round(1),
             "Play": plays["description"],
         }
