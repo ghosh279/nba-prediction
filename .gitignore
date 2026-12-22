@@ -1,3 +1,13 @@
 __pycache__/
 *.pyc
+.ipynb_checkpoints/
 .streamlit/
+.env
+mlflow.db
+mlruns/
+
+# keep big data out but allow the small app files and results
+data/*
+!data/deploy/
+!data/models/
+!data/results/

@@ -1,0 +1,72 @@
+{
+  "profile_subsample_train_seconds": {
+    "logistic_fit": 2.379510200000368,
+    "lgbm_fit": 12.538134000031278,
+    "calibration": 6.676190500031225,
+    "test_predict": 3.677705399924889,
+    "bootstrap_50_each": 1825.1278642000398,
+    "time_buckets": 0.9971414000028744
+  },
+  "subsample_train_rows": 240173,
+  "full_train_rows": 1202490,
+  "subsample_test_brier_lgbm": 0.16349529141777505,
+  "subsample_test_brier_logistic": 0.1662575545407772,
+  "full_run_test_brier_lgbm_from_file": 0.1619998048494552,
+  "bootstrap_subsample_50_games": {
+    "lgbm": {
+      "brier_mean": 0.16355127788243412,
+      "brier_ci_low": 0.1554272125414433,
+      "brier_ci_high": 0.1708533048943088
+    },
+    "logistic": {
+      "brier_mean": 0.16680188804551702,
+      "brier_ci_low": 0.16120831578837286,
+      "brier_ci_high": 0.17236526627882373
+    }
+  },
+  "time_bucket_brier_lgbm_subsample_train": [
+    {
+      "time_bucket": "0-2 min left",
+      "rows": 34302,
+      "brier": 0.052846020670987044,
+      "log_loss": 0.17872456988837648
+    },
+    {
+      "time_bucket": "2-6 min left",
+      "rows": 51294,
+      "brier": 0.08239976841306566,
+      "log_loss": 0.25634016311007807
+    },
+    {
+      "time_bucket": "6-12 min left",
+      "rows": 72479,
+      "brier": 0.11153705500027912,
+      "log_loss": 0.34550399945429616
+    },
+    {
+      "time_bucket": "12-24 min left",
+      "rows": 152421,
+      "brier": 0.15043966585825763,
+      "log_loss": 0.4559432981744345
+    },
+    {
+      "time_bucket": "24-48 min left",
+      "rows": 308727,
+      "brier": 0.20790681863395888,
+      "log_loss": 0.6016596923346088
+    }
+  ],
+  "full_run_test_brier_logistic_from_file": 0.16624155097335558,
+  "full_run_bootstrap_200": {
+    "lgbm": {
+      "brier_mean": 0.16160797342347755,
+      "brier_ci_low": 0.15407245099974498,
+      "brier_ci_high": 0.16944805728076284
+    },
+    "logistic": {
+      "brier_mean": 0.16596619199092746,
+      "brier_ci_low": 0.1590489269120716,
+      "brier_ci_high": 0.17328945198663287
+    }
+  }
+}

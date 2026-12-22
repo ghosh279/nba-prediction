@@ -1,64 +1,97 @@
-# NBA Player Performance Predictor
+# NBA Win Probability
 
-Predict a player's next-game stats using historical game logs and Gradient Boosting models.
+This project estimates the chance that the home team wins an NBA game, at any moment of the game. It uses the score, the time left, team strength and rest days.
 
-## What it predicts
+It is a learning project. It is not a betting tool, it is not affiliated with the NBA, and it will not match ESPN's win probability model.
 
-- Points
-- Rebounds
-- Assists
-- Blocks
-- Steals
-- Field Goal %
+## Results
 
-## How it works
+Tested on the 2025-26 regular season (1,225 games), which was not used for training or calibration. Brier score is the average squared error of a probability, so lower is better.
 
-1. Pull player game logs from the NBA API
-2. Build features like last 5/10 game averages, home/away, rest days, and minutes
-3. Train one Gradient Boosting model per stat
-4. Compare model performance to a simple baseline (last 5-game average)
-5. Show predictions in a Streamlit app
+| Model | Brier | 95% CI | Log loss |
+|---|---|---|---|
+| Home win rate only | 0.247 | 0.243 to 0.250 | 0.687 |
+| Elo (before the game) | 0.211 | 0.202 to 0.220 | 0.610 |
+| Logistic (margin and time left) | 0.166 | 0.159 to 0.173 | 0.494 |
+| **LightGBM (calibrated)** | **0.162** | 0.154 to 0.170 | 0.482 |
 
-## Setup
+LightGBM scored slightly better than logistic, but the difference is not statistically clear: -0.004, with a 95% CI from -0.011 to 0.002. The confidence intervals resample whole games, because plays from the same game are related.
+
+### By time left
+
+| Time left | LightGBM | Logistic |
+|---|---|---|
+| 0-2 min | **0.054** | 0.088 |
+| 2-6 min | **0.083** | 0.085 |
+| 6-12 min | 0.112 | **0.107** |
+| 12-24 min | 0.150 | **0.144** |
+| 24-48 min | **0.206** | 0.213 |
+
+LightGBM helps most in the last two minutes. The simple logistic model is better in the middle of the game.
+
+![Reliability curve](data/results/plots/reliability_lgbm.png)
+
+## Data
+
+- Play-by-play for 4,910 regular season games from 2022-23 to 2025-26, about 2.4 million rows
+- Collected with [nba_api](https://github.com/swar/nba_api) and saved as Parquet
+
+| Season | Used for |
+|---|---|
+| 2021-22 | Elo warm-up (final scores only) |
+| 2022-23, 2023-24 | Training |
+| 2024-25 | Calibration |
+| 2025-26 | Testing |
+
+## Method
+
+1. Download and clean the play-by-play data.
+2. Build Elo ratings and rest days using only earlier games.
+3. Build in-game features: margin, time left, period and the 5 minute scoring run.
+4. Train logistic regression and LightGBM on the training seasons.
+5. Calibrate LightGBM on 2024-25.
+6. Test on every game from 2025-26.
+
+![SHAP summary](data/results/plots/shap_summary.png)
+
+## Bugs I fixed
+
+- **Later scores leaking into earlier plays.** Some plays are numbered out of order in the NBA data, so filling in missing scores copied later scores backwards. This changed about 1% of rows. I found it after the first test run, fixed the order, added a data check, and retrained with the same model settings. The Brier scores changed by less than 0.001.
+- **Slow training run.** A 6 hour run was almost all bootstrap, not model training. Adding up the error once per game cut the full run to about 40 seconds with the same results.
+
+## Project layout
+
+| Folder | What is in it |
+|---|---|
+| `src/` | Data pipeline, features, training and evaluation |
+| `sql/` | 10 queries that run on the Parquet files with DuckDB |
+| `notebooks/` | Analysis with tables and charts |
+| `app/` | Streamlit app with game replay and pre-game forecast |
+| `scripts/` | Data checks and the training speed test |
+| `legacy/` | My older player stats project |
+
+## How to run
 
 ```bash
 pip install -r requirements.txt
+
+# the app works right away with the small files in the repo
+python -m streamlit run app/app.py
+
+# download the data and train, the download is slow
+python -m src.build_all_seasons
+python -m src.train_pipeline
+python -m src.build_deploy_data
+
+# run the sql queries
+python -m src.run_sql
 ```
 
-## Run the app
+## Limitations
 
-```bash
-python -m streamlit run app.py
-```
-
-## Evaluation
-
-Each stat is evaluated with **MAE (Mean Absolute Error)** on the most recent 20% of games.
-
-- **Model MAE**: average error from the Gradient Boosting model
-- **Baseline MAE**: average error from predicting the last 5-game average
-- **Improvement**: baseline MAE minus model MAE
-
-If improvement is positive, the model beats the simple baseline.
-
-## Example
-
-For Stephen Curry in the 2024-25 season, the app may show:
-
-| Stat | Model MAE | Baseline MAE | Improvement |
-|---|---:|---:|---:|
-| Points | 4.2 | 5.1 | 0.9 |
-
-That means the model is about 0.9 points better on average than the baseline.
-
-## Project structure
-
-- `data.py` - download player game logs from the NBA API
-- `model.py` - feature engineering, training, and prediction
-- `app.py` - Streamlit web app
-
-## Notes
-
-- Predictions are estimates, not guarantees
-- Some players may not have enough games in the selected season
-- The app automatically falls back to the previous season when needed
+- LightGBM overfits early in games. Before tip-off it does worse than Elo, so the app uses Elo for the pre-game forecast.
+- The model does not know about injuries, lineups, possession or trades.
+- Predictions are not forced to 0% or 100% when the game ends.
+- In overtime, time left only counts the current overtime period.
+- The pre-game ratings are from the end of the 2025-26 regular season.
+- `nba_api` uses unofficial NBA endpoints that can change or stop working.

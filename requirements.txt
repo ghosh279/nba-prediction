@@ -1,6 +1,14 @@
-streamlit
 pandas
 numpy
-scikit-learn
+pyarrow
 nba_api
 requests
+scikit-learn
+lightgbm
+matplotlib
+mlflow
+shap
+streamlit
+joblib
+duckdb
+jupyter
