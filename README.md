@@ -59,6 +59,14 @@ The confidence intervals resample whole games, because plays from the same game 
 | 2025-26 | Testing |
 | 2026-27 | Current ratings and live games only |
 
+## S3 and Databricks
+
+The project files were copied to an S3 bucket under `raw/`, `processed/` and `results/`.
+
+Databricks Free Edition cannot read a private S3 bucket, so the same files were uploaded into Databricks. The notebook `nba_on_databricks.py` builds bronze, silver and gold tables, runs the SQL checks, then retrains the models and saves the run in MLflow.
+
+The SQL checks found no missing margins, no missing clocks, no duplicate plays and no bad clocks. On the 2025-26 test season the retrained main model scored Brier 0.145 and log loss 0.434, the same as the local test result.
+
 ## Method
 
 1. Download and clean the data.
@@ -91,6 +99,7 @@ These are SHAP values from the LightGBM model. Early in the game, the pre-game f
 | `src/features.py` | Every model input |
 | `src/model.py` | Training, testing and charts |
 | `queries.sql` | 11 SQL queries that run with DuckDB |
+| `nba_on_databricks.py` | Databricks notebook for the tables, SQL checks and retrain |
 | `analysis.ipynb` | Analysis with tables and charts |
 
 ## How to run
@@ -113,6 +122,9 @@ python -m src.data score
 
 # run the sql queries
 python -m src.data sql
+
+# copy the data to s3, the keys and bucket name come from .env
+python -m src.data upload
 ```
 
 ## Limitations
