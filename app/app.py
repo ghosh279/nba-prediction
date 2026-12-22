@@ -1,8 +1,8 @@
 import sys
 from pathlib import Path
 
+import altair as alt
 import joblib
-import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
 
@@ -82,18 +82,40 @@ def show_replay(plays, schedule):
 
     # keep the last play at each clock time
     line = scored.groupby("game_elapsed", as_index=False).tail(1)
-    minutes = line["game_elapsed"] / 60
+    chart_data = pd.DataFrame(
+        {
+            "minutes": line["game_elapsed"] / 60,
+            "LightGBM": line["prob_home"],
+            "Logistic": line["prob_logistic"],
+        }
+    ).melt("minutes", var_name="model", value_name="prob")
 
-    fig, ax = plt.subplots(figsize=(9, 4))
-    ax.plot(minutes, line["prob_home"], label="LightGBM")
-    ax.plot(minutes, line["prob_logistic"], label="Logistic", alpha=0.5)
-    ax.axhline(0.5, color="gray", linestyle="--", linewidth=1)
-    ax.set_xlabel("Minutes played")
-    ax.set_ylabel(f"{home} win probability")
-    ax.set_ylim(0, 1)
-    ax.legend()
-    st.pyplot(fig)
-    plt.close(fig)
+    # drawn in the browser so there is no image file to load
+    lines = (
+        alt.Chart(chart_data)
+        .mark_line()
+        .encode(
+            x=alt.X("minutes:Q", title="Minutes played"),
+            y=alt.Y(
+                "prob:Q",
+                title=f"{home} win probability",
+                scale=alt.Scale(domain=[0, 1]),
+                axis=alt.Axis(format="%"),
+            ),
+            color=alt.Color("model:N", title="Model"),
+            tooltip=[
+                alt.Tooltip("model:N", title="Model"),
+                alt.Tooltip("minutes:Q", title="Minutes played", format=".1f"),
+                alt.Tooltip("prob:Q", title=f"{home} win", format=".0%"),
+            ],
+        )
+    )
+    half = (
+        alt.Chart(pd.DataFrame({"prob": [0.5]}))
+        .mark_rule(color="gray", strokeDash=[4, 4])
+        .encode(y="prob:Q")
+    )
+    st.altair_chart((lines + half).properties(height=350), width="stretch")
 
     st.write("Last 15 plays")
     table = scored.tail(15)
