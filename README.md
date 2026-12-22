@@ -4,6 +4,11 @@ This project estimates the chance that the home team wins an NBA game, at any mo
 
 It is a learning project. It is not a betting tool, it is not affiliated with the NBA, and it will not match ESPN's win probability model.
 
+## The app
+
+- **Replay past game:** pick a finished game and see how each team's chance of winning changed after every play.
+- **Pre-game forecast:** pick two teams and see who is favored, using current Elo ratings.
+
 ## Results
 
 Tested on the 2025-26 regular season (1,225 games), which was not used for training or calibration. Brier score is the average squared error of a probability, so lower is better.
@@ -52,7 +57,11 @@ LightGBM helps most in the last two minutes. The simple logistic model is better
 5. Calibrate LightGBM on 2024-25.
 6. Test on every game from 2025-26.
 
-![SHAP summary](data/results/plots/shap_summary.png)
+### What drives the prediction
+
+Early in the game, team strength matters about as much as the score. By the last two minutes, the score and time left make up 87% of the prediction and team strength is down to 9%.
+
+![SHAP by time left](data/results/plots/shap_by_time.png)
 
 ## Bugs I fixed
 
@@ -82,6 +91,9 @@ python -m src.build_all_seasons
 python -m src.train_pipeline
 python -m src.build_deploy_data
 
+# add this season's results to the team ratings
+python -m src.update_ratings
+
 # run the sql queries
 python -m src.run_sql
 ```
@@ -92,5 +104,8 @@ python -m src.run_sql
 - The model does not know about injuries, lineups, possession or trades.
 - Predictions are not forced to 0% or 100% when the game ends.
 - In overtime, time left only counts the current overtime period.
-- The pre-game ratings are from the end of the 2025-26 regular season.
+- The pre-game ratings only change when `src/update_ratings.py` is run again. The app shows the date they go up to.
+- Calibration used one season and testing used one season, so results could differ in other years.
+- It only uses regular season games, not playoffs.
+- It will not beat professional models.
 - `nba_api` uses unofficial NBA endpoints that can change or stop working.

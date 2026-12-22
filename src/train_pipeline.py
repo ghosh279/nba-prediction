@@ -14,6 +14,8 @@ from sklearn.metrics import brier_score_loss
 
 from src.dataset import build_modeling_table
 from src.evaluate import (
+    TIME_BUCKETS,
+    add_time_bucket,
     brier_diff_ci,
     game_cluster_bootstrap_ci,
     metrics_by_time_bucket,
@@ -101,6 +103,40 @@ def run_shap(model, sample_df, out_path):
     plt.tight_layout()
     plt.savefig(out_path, dpi=120)
     plt.close()
+
+
+def plot_shap_by_time(model, test_df, out_path):
+    # shows which inputs matter most as the game goes on
+    groups = {
+        "Score and time": [
+            "margin", "margin_scaled", "seconds_remaining_game", "period", "scoring_run_5min"
+        ],
+        "Team strength (Elo)": ["elo_diff_home"],
+        "Rest": ["home_rest_days", "away_rest_days", "home_b2b", "away_b2b"],
+    }
+    df = add_time_bucket(test_df)
+    labels = [label for _, _, label in TIME_BUCKETS][::-1]
+
+    rows = []
+    for label in labels:
+        part = df[df["time_bucket"] == label]
+        part = part.sample(n=min(3000, len(part)), random_state=42)
+        # lightgbm can return shap values itself and the last column is the base value
+        shap_values = model.predict(part[FEATURES], pred_contrib=True)[:, :-1]
+        shap_df = pd.DataFrame(shap_values, columns=FEATURES)
+        size = {name: shap_df[cols].sum(axis=1).abs().mean() for name, cols in groups.items()}
+        total = sum(size.values())
+        rows.append({name: 100 * value / total for name, value in size.items()})
+
+    share = pd.DataFrame(rows, index=labels)
+    share.plot(marker="o", figsize=(8, 4))
+    plt.ylabel("Share of SHAP impact (%)")
+    plt.title("What drives the prediction as the game goes on")
+    plt.ylim(0, 100)
+    plt.tight_layout()
+    plt.savefig(out_path, dpi=120)
+    plt.close()
+    return share
 
 
 def main():
@@ -228,6 +264,8 @@ def main():
             n=min(3000, len(test_df)), random_state=42
         )
         run_shap(lgbm, shap_sample, plot_dir / "shap_summary.png")
+        share = plot_shap_by_time(lgbm, test_df, plot_dir / "shap_by_time.png")
+        share.round(1).to_csv(Path(data_dir) / "results" / "shap_by_time.csv")
         timings["buckets_plots_shap"] = time.perf_counter() - start
 
         timing_path = Path(data_dir) / "results" / "train_timings.json"
@@ -247,6 +285,7 @@ def main():
         mlflow.log_artifact(str(plot_dir / "reliability_lgbm.png"))
         mlflow.log_artifact(str(plot_dir / "brier_by_bucket_lgbm.png"))
         mlflow.log_artifact(str(plot_dir / "shap_summary.png"))
+        mlflow.log_artifact(str(plot_dir / "shap_by_time.png"))
 
         print("Test metrics:", json.dumps(results, indent=2))
         print(f"Saved models to {out_dir}")

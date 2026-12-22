@@ -1,7 +1,7 @@
 {
-  "lgbm_fit": 21.1384503999725,
-  "calibration": 5.466695099952631,
-  "test_predict": 4.618248499929905,
-  "metrics_and_bootstrap": 2.233655199990608,
-  "buckets_plots_shap": 15.861659699934535
+  "lgbm_fit": 7.50136570003815,
+  "calibration": 2.213763599982485,
+  "test_predict": 1.815254500019364,
+  "metrics_and_bootstrap": 1.1111876000650227,
+  "buckets_plots_shap": 11.169867099961266
 }
