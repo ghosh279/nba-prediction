@@ -2,8 +2,11 @@
 # python -m src.data          download everything and build the model table
 # python -m src.data start    save the starting point the app builds on
 # python -m src.data score    check saved live predictions against real results
+# python -m src.data upload   copy the data to s3
 # python -m src.data sql      run every query in queries.sql
+import io
 import json
+import os
 import random
 import re
 import sys
@@ -471,6 +474,38 @@ def score_live_predictions():
     print(f"{len(log[keys].drop_duplicates())} games, {len(log)} predictions, brier {error.mean():.3f}")
 
 
+# ---- s3 ----
+
+
+def upload_to_s3():
+    # copies the data to s3, the keys and bucket name come from .env
+    import boto3
+    from dotenv import load_dotenv
+
+    load_dotenv()
+    bucket = os.environ["AWS_S3_BUCKET"]
+    s3 = boto3.client("s3")
+
+    # one file per season instead of one per game so there are fewer uploads
+    for season in PBP_SEASONS:
+        files = sorted((RAW / "pbp" / f"season={season}").glob("*.parquet"))
+        plays = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
+        key = f"raw/pbp/season={season}/plays.parquet"
+        buffer = io.BytesIO()
+        plays.to_parquet(buffer, index=False)
+        s3.put_object(Bucket=bucket, Key=key, Body=buffer.getvalue())
+        print(key, len(plays), "rows")
+
+    uploads = {path: f"raw/box_scores/{path.name}" for path in (RAW / "box_scores").glob("*.parquet")}
+    for path in PROCESSED.rglob("*.parquet"):
+        uploads[path] = f"processed/{path.relative_to(PROCESSED).as_posix()}"
+    for path in [*Path("data/results").glob("*"), DEPLOY / "models.joblib"]:
+        uploads[path] = f"results/{path.name}"
+    for path, key in uploads.items():
+        s3.upload_file(str(path), bucket, key)
+        print(key)
+
+
 # ---- sql ----
 
 
@@ -517,6 +552,7 @@ if __name__ == "__main__":
         "build": build_model_table,
         "start": save_app_start,
         "score": score_live_predictions,
+        "upload": upload_to_s3,
         "sql": run_all_queries,
     }
     steps[command]()

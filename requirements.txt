@@ -10,3 +10,5 @@ streamlit
 joblib
 duckdb
 jupyter
+boto3
+python-dotenv
