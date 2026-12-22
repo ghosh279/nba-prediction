@@ -419,13 +419,14 @@ def is_team_foul(kind):
 
 
 def get_live_game(game):
-    # returns the plays so far and the names of players who are out
+    # returns the plays so far and the players who are out with their team
     data = get_espn("summary", event=game["game_id"])
-    out = set()
+    out = {}
     for team in data.get("injuries", []):
         for player in team["injuries"]:
             if player["status"] == "Out":
-                out.add(simple_name(player["athlete"]["displayName"]))
+                name = player["athlete"]["displayName"]
+                out[simple_name(name)] = (team_name(team["team"]), name)
 
     rows = []
     for play in data.get("plays", []):

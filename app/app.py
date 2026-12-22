@@ -226,15 +226,20 @@ def live_game(game):
     return get_live_game(game)
 
 
-def live_pregame(teams, players, game, out_names):
+def live_pregame(teams, players, game, out):
     # team strength, rest and who is out for one of todays games
-    value, rest, names = {}, {}, {}
+    value, rest, names, others = {}, {}, {}, {}
     for side in ["home", "away"]:
         team = teams.loc[game[f"{side}_team"]]
         roster = players[players["team"] == game[f"{side}_team"]]
-        is_out = roster["key"].isin(out_names)
+        is_out = roster["key"].isin(set(out)) & ~roster["left_team"]
         value[side] = roster.loc[is_out | roster["left_team"], "value"].sum()
-        names[side] = roster.loc[is_out & ~roster["left_team"], "player"].tolist()
+        names[side] = roster.loc[is_out, "player"].tolist()
+        # players out for a long time are already in the team's recent results
+        counted = set(roster.loc[is_out, "key"])
+        others[side] = [
+            name for key, (t, name) in out.items() if t == game[f"{side}_team"] and key not in counted
+        ]
         days = (pd.Timestamp(nba_today()) - pd.Timestamp(team["last_game"])).days
         rest[side] = min(max(days, 0), 7)
     row = pregame_row(
@@ -245,7 +250,7 @@ def live_pregame(teams, players, game, out_names):
         rest["home"],
         rest["away"],
     )
-    return row, names
+    return row, names, others
 
 
 @st.fragment(run_every=20)
@@ -254,11 +259,11 @@ def show_live_game(game_id):
     teams, players, day = load_teams()
     try:
         game = todays_games().loc[game_id].to_dict()
-        plays, out_names = live_game(game)
+        plays, out = live_game(game)
     except Exception as error:
         st.warning(f"ESPN did not answer, trying again soon ({type(error).__name__}).")
         return
-    row, names = live_pregame(teams, players, game, out_names)
+    row, names, others = live_pregame(teams, players, game, out)
 
     home, away = game["home_team"], game["away_team"]
     st.subheader(f"{away} at {home}: {game['status']}")
@@ -276,7 +281,15 @@ def show_live_game(game_id):
     left.metric(f"{home} win probability", f"{prob:.0%}")
     right.metric(f"{away} win probability", f"{1 - prob:.0%}")
     for side, team in [("away", away), ("home", home)]:
-        st.caption(f"{team} regular players out: {', '.join(names[side]) or 'none'}")
+        st.caption(
+            f"**{team} out, counted:** {', '.join(names[side]) or 'none'}. "
+            f"**Also out, not counted:** {', '.join(others[side]) or 'none'}."
+        )
+    st.caption(
+        "Counted players played regular minutes in the team's last 10 games. Players who "
+        "have been out longer, or rarely play, are not counted because the team's recent "
+        "results already show how it plays without them."
+    )
 
     if len(plays) > 0:
         winner = None
