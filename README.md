@@ -6,10 +6,9 @@ It is a learning project. It is not a betting tool, it is not affiliated with th
 
 ## The app
 
-- **Replay past game:** pick any game from the 2025-26 regular season and see how each team's chance of winning changed after every play.
-- **Pre-game forecast:** pick two teams and who is out, and see who is favored.
+- **Live game:** follow one of today's games. It shows the pre-game forecast until tip-off, then updates every 20 seconds and saves each prediction so it can be checked later.
 - **Standings:** current standings with each team's Elo rating and recent form. They update by themselves.
-- **Live game:** follow one of today's games. It updates every 20 seconds and saves each prediction so it can be checked later.
+- **2025-2026 season games:** pick any regular season game from last season and see how each team's chance of winning changed after every play.
 
 The model was trained on NBA data. The app gets this season's scores, box scores, standings and injuries from ESPN because the NBA site times out on cloud servers. I checked that both sources give the same Elo and net ratings.
 

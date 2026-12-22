@@ -341,15 +341,6 @@ def get_standings():
     return pd.DataFrame(rows).set_index("team")
 
 
-def get_injured():
-    out = set()
-    for team in get_espn("injuries")["injuries"]:
-        for player in team["injuries"]:
-            if player["status"] == "Out":
-                out.add(simple_name(player["athlete"]["displayName"]))
-    return out
-
-
 def get_current_teams(today):
     # returns team ratings with standings and the regular players on each team
     games = get_season_results(today)

@@ -12,7 +12,6 @@ sys.path.insert(0, str(ROOT))
 from src.data import (
     eastern_now,
     get_current_teams,
-    get_injured,
     get_live_game,
     get_todays_games,
     nba_today,
@@ -30,11 +29,6 @@ st.title("NBA Win Probability")
 @st.cache_data(ttl=3600, show_spinner="Getting the latest results from ESPN")
 def current_teams(today):
     return get_current_teams(today)
-
-
-@st.cache_data(ttl=600, show_spinner=False)
-def injured_players():
-    return get_injured()
 
 
 def load_teams():
@@ -190,60 +184,6 @@ def show_replay():
     show_plays(plays, home, away)
 
 
-def pick_missing(players, team, side):
-    # start with the current injury list then let people change it
-    roster = players[players["team"] == team]
-    left = roster[roster["left_team"]]
-    roster = roster[~roster["left_team"]].set_index("player")
-    out = st.multiselect(
-        f"{team} players who are out",
-        roster.index,
-        default=list(roster.index[roster["key"].isin(injured_players())]),
-        key=f"{side}_{team}",
-    )
-    return roster.loc[out, "value"].sum() + left["value"].sum()
-
-
-def show_pregame():
-    st.write(
-        "Pick two teams and who is out to see who is favored before the game starts. "
-        "This uses Elo ratings, how each team played in its last 10 games, "
-        "missing players and rest."
-    )
-    teams, players, day = load_teams()
-    names = sorted(teams.index)
-    home = st.sidebar.selectbox("Home team", names, index=names.index("BOS"))
-    away = st.sidebar.selectbox("Away team", [t for t in names if t != home])
-
-    yesterday = (pd.Timestamp(nba_today()) - pd.Timedelta(days=1)).date().isoformat()
-    tired = teams["last_game"] == yesterday
-    left, right = st.columns(2)
-    with left:
-        home_out = pick_missing(players, home, "home")
-        home_tired = st.checkbox(f"{home} played yesterday", bool(tired[home]), key=f"home_rest_{home}")
-    with right:
-        away_out = pick_missing(players, away, "away")
-        away_tired = st.checkbox(f"{away} played yesterday", bool(tired[away]), key=f"away_rest_{away}")
-
-    row = pregame_row(
-        teams.loc[home],
-        teams.loc[away],
-        home_out,
-        away_out,
-        1 if home_tired else 2,
-        1 if away_tired else 2,
-    )
-    prob = predict_pregame(row)
-    st.subheader(f"{away} at {home}")
-    left, right = st.columns(2)
-    left.metric(f"{home} win probability", f"{prob:.0%}")
-    right.metric(f"{away} win probability", f"{1 - prob:.0%}")
-    st.caption(
-        f"Ratings include games through {day}. The players already picked are listed "
-        "as out by ESPN. Only players who usually play 15 minutes or more are shown."
-    )
-
-
 def show_standings():
     teams, _, day = load_teams()
     st.write("Current standings from ESPN. They update by themselves about every hour.")
@@ -388,10 +328,9 @@ def show_live():
 
 
 pages = {
-    "Replay past game": show_replay,
-    "Pre-game forecast": show_pregame,
-    "Standings": show_standings,
     "Live game": show_live,
+    "Standings": show_standings,
+    "2025-2026 season games": show_replay,
 }
 pages[st.sidebar.selectbox("Mode", list(pages))]()
 
