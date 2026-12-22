@@ -10,8 +10,8 @@ import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-import duckdb
 import pandas as pd
 from nba_api.stats.endpoints import (
     BoxScoreSummaryV3,
@@ -42,20 +42,25 @@ DEPLOY = Path("data/deploy")
 LIVE_LOG = Path("data/live_log.csv")
 
 
+def eastern_now():
+    # the online app runs in another time zone
+    return datetime.now(ZoneInfo("America/New_York"))
+
+
 def nba_today():
     # late games end after midnight so the day changes at 5 am
-    return (datetime.now() - timedelta(hours=5)).date().isoformat()
+    return (eastern_now() - timedelta(hours=5)).date().isoformat()
 
 
 # ---- download ----
 
 
-def call_nba(endpoint, tries=5, **kwargs):
+def call_nba(endpoint, tries=5, timeout=60, **kwargs):
     # wait between calls and try again if the nba site blocks us
     for attempt in range(tries):
         try:
             time.sleep(1)
-            return endpoint(timeout=60, **kwargs)
+            return endpoint(timeout=timeout, **kwargs)
         except Exception as error:
             if attempt == tries - 1:
                 raise
@@ -262,7 +267,7 @@ def update_app_files(today=None, out_dir=DEPLOY):
 
 def get_todays_games(day=None):
     tables = call_nba(
-        ScoreboardV3, tries=2, game_date=day or nba_today()
+        ScoreboardV3, tries=2, timeout=15, game_date=day or nba_today()
     ).get_data_frames()
     games, teams = tables[1], tables[2]
     codes = teams.drop_duplicates("teamTricode").set_index("teamTricode")["teamId"]
@@ -278,12 +283,16 @@ def get_todays_games(day=None):
 
 
 def get_inactive_players(game_id):
-    tables = call_nba(BoxScoreSummaryV3, tries=2, game_id=game_id).get_data_frames()
+    tables = call_nba(
+        BoxScoreSummaryV3, tries=2, timeout=15, game_id=game_id
+    ).get_data_frames()
     return set(tables[5]["personId"])
 
 
 def get_live_plays(game):
-    plays = call_nba(PlayByPlayV3, tries=2, game_id=game["game_id"]).get_data_frames()[0]
+    plays = call_nba(
+        PlayByPlayV3, tries=2, timeout=15, game_id=game["game_id"]
+    ).get_data_frames()[0]
     if len(plays) == 0:
         return plays
     game = {**game, "season": CURRENT_SEASON}
@@ -311,6 +320,9 @@ def score_live_predictions():
 
 
 def connect():
+    # only needed for the sql queries and not for the app
+    import duckdb
+
     tables = {
         "events": PROCESSED / "modeling_table.parquet",
         "games": PROCESSED / "games" / "*" / "games.parquet",

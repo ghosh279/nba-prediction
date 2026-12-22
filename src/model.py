@@ -151,10 +151,9 @@ def plot_shap_by_time(model, df, path):
 
 
 def save_replay_games(test):
-    # random test games so the app stays small
-    ids = test["game_id"].drop_duplicates().sample(n=40, random_state=42)
+    # every game from the test season for the replay page
     dates = pd.read_parquet(DATA / "processed" / "games" / "season=2025-26" / "games.parquet")
-    replay = test[test["game_id"].isin(ids)].merge(dates[["game_id", "game_date"]], on="game_id")
+    replay = test.merge(dates[["game_id", "game_date"]], on="game_id")
     cols = [
         "game_id", "game_date", "actionId", "period", "clock_seconds", "game_elapsed",
         "seconds_remaining_game", "home_team", "away_team", "home_score", "away_score",

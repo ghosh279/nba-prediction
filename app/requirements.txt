@@ -4,3 +4,4 @@ numpy==2.4.3
 pyarrow==24.0.0
 scikit-learn==1.8.0
 joblib==1.5.3
+nba_api==1.11.4

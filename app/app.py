@@ -1,6 +1,5 @@
 import importlib.util
 import sys
-from datetime import datetime
 from pathlib import Path
 
 import altair as alt
@@ -126,16 +125,25 @@ def show_plays(plays, home, away):
     st.dataframe(table, width="stretch", height=450, hide_index=True)
 
 
+@st.cache_data
+def load_replay_games():
+    cols = ["game_id", "game_date", "home_team", "away_team"]
+    games = pd.read_parquet(DEPLOY / "replay.parquet", columns=cols).drop_duplicates()
+    return games.sort_values("game_date", ascending=False).set_index("game_id")
+
+
 def show_replay():
     st.write(
-        "Pick a finished game to see how each team's chance of winning changed "
-        "after every play. The model only sees the game up to that play."
+        "Pick any regular season game from the **2025-2026 season** to see how each "
+        "team's chance of winning changed after every play. The model only sees the "
+        "game up to that play and was not trained on this season."
     )
-    replay = pd.read_parquet(DEPLOY / "replay.parquet")
-    games = replay.drop_duplicates("game_id").sort_values("game_date", ascending=False)
-    games = games.set_index("game_id")
+    games = load_replay_games()
+    team = st.sidebar.selectbox("Team", ["All teams"] + sorted(games["home_team"].unique()))
+    if team != "All teams":
+        games = games[(games["home_team"] == team) | (games["away_team"] == team)]
     game_id = st.sidebar.selectbox(
-        "Game",
+        "Game (2025-2026 season)",
         games.index,
         format_func=lambda g: (
             f"{games.loc[g, 'game_date']} "
@@ -143,12 +151,14 @@ def show_replay():
         ),
     )
 
-    plays = predict_plays(replay[replay["game_id"] == game_id].sort_values("actionId"))
+    # only read the plays for this game
+    plays = pd.read_parquet(DEPLOY / "replay.parquet", filters=[("game_id", "==", game_id)])
+    plays = predict_plays(plays.sort_values("actionId"))
     last = plays.iloc[-1]
     home, away = last["home_team"], last["away_team"]
     winner = home if last["home_win"] == 1 else away
 
-    st.subheader(f"{away} at {home}")
+    st.subheader(f"{away} at {home}, {last['game_date']}")
     st.write(
         f"Final score: **{away} {int(last['away_score'])}, "
         f"{home} {int(last['home_score'])}**"
@@ -272,7 +282,12 @@ def live_pregame(game):
 @st.fragment(run_every=20)
 def show_live_game(game_id):
     # runs again every 20 seconds
-    from src.data import get_live_plays, get_todays_games, save_live_prediction
+    from src.data import (
+        eastern_now,
+        get_live_plays,
+        get_todays_games,
+        save_live_prediction,
+    )
 
     try:
         games = get_todays_games().set_index("game_id", drop=False)
@@ -313,7 +328,7 @@ def show_live_game(game_id):
     if game["state"] == 2 and len(plays) > 0:
         save_live_prediction(
             {
-                "time": datetime.now().isoformat(timespec="seconds"),
+                "time": eastern_now().isoformat(timespec="seconds"),
                 "game_id": game_id,
                 "home_team": home,
                 "away_team": away,
@@ -324,7 +339,7 @@ def show_live_game(game_id):
                 "home_prob": round(float(prob), 4),
             }
         )
-    st.caption(f"Updated {datetime.now():%I:%M:%S %p}")
+    st.caption(f"Updated {eastern_now():%I:%M:%S %p} ET")
 
 
 def show_live():
@@ -361,7 +376,7 @@ pages = {
     "Pre-game forecast": show_pregame,
     "Standings": show_standings,
 }
-# the nba site blocks cloud servers so live mode only shows up on my computer
+# live mode needs nba_api
 if importlib.util.find_spec("nba_api"):
     pages["Live game"] = show_live
 
