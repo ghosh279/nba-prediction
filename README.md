@@ -1,13 +1,15 @@
 # NBA Win Probability
 
-This project estimates the chance that the home team wins an NBA game, at any moment of the game. It uses the score, the time left, team strength and rest days.
+This project estimates the chance that the home team wins an NBA game, before it starts and after every play. It uses the score, the time left, team strength, recent form, missing players, rest and team fouls.
 
 It is a learning project. It is not a betting tool, it is not affiliated with the NBA, and it will not match ESPN's win probability model.
 
 ## The app
 
 - **Replay past game:** pick a finished game and see how each team's chance of winning changed after every play.
-- **Pre-game forecast:** pick two teams and see who is favored, using current Elo ratings.
+- **Pre-game forecast:** pick two teams and who is out, and see who is favored.
+- **Standings:** current standings with each team's Elo rating and recent form.
+- **Live game:** follow one of today's games. It updates every 20 seconds and saves each prediction so it can be checked later. This only works on your own computer because the NBA site blocks cloud servers.
 
 ## Results
 
@@ -15,68 +17,78 @@ Tested on the 2025-26 regular season (1,225 games), which was not used for train
 
 | Model | Brier | 95% CI | Log loss |
 |---|---|---|---|
-| Home win rate only | 0.247 | 0.243 to 0.250 | 0.687 |
-| Elo (before the game) | 0.211 | 0.202 to 0.220 | 0.610 |
-| Logistic (margin and time left) | 0.166 | 0.159 to 0.173 | 0.494 |
-| **LightGBM (calibrated)** | **0.162** | 0.154 to 0.170 | 0.482 |
+| Home win rate only | 0.247 | 0.244 to 0.251 | 0.687 |
+| Elo (before the game) | 0.211 | 0.202 to 0.221 | 0.610 |
+| Pre-game model | 0.204 | 0.195 to 0.213 | 0.594 |
+| Logistic with only margin and time | 0.166 | 0.159 to 0.174 | 0.494 |
+| LightGBM (calibrated) | 0.145 | 0.138 to 0.153 | 0.436 |
+| **Main model (logistic)** | **0.145** | 0.137 to 0.153 | 0.434 |
 
-LightGBM scored slightly better than logistic, but the difference is not statistically clear: -0.004, with a 95% CI from -0.011 to 0.002. The confidence intervals resample whole games, because plays from the same game are related.
+- The pre-game model beats Elo by 0.006 (95% CI 0.002 to 0.010).
+- The main model beats the margin and time model by 0.022 (95% CI 0.017 to 0.026).
+- The main model and LightGBM are too close to separate (95% CI -0.002 to 0.000), so the app uses the simpler one.
+
+The confidence intervals resample whole games, because plays from the same game are related.
 
 ### By time left
 
-| Time left | LightGBM | Logistic |
-|---|---|---|
-| 0-2 min | **0.054** | 0.088 |
-| 2-6 min | **0.083** | 0.085 |
-| 6-12 min | 0.112 | **0.107** |
-| 12-24 min | 0.150 | **0.144** |
-| 24-48 min | **0.206** | 0.213 |
+| Time left | Main model | LightGBM | Margin and time |
+|---|---|---|---|
+| 0-2 min | 0.048 | 0.049 | 0.088 |
+| 2-6 min | 0.074 | 0.075 | 0.085 |
+| 6-12 min | 0.100 | 0.101 | 0.107 |
+| 12-24 min | 0.134 | 0.134 | 0.144 |
+| 24-48 min | 0.183 | 0.184 | 0.213 |
 
-LightGBM helps most in the last two minutes. The simple logistic model is better in the middle of the game.
-
-![Reliability curve](data/results/plots/reliability_lgbm.png)
+![Reliability curve](data/results/reliability.png)
 
 ## Data
 
 - Play-by-play for 4,910 regular season games from 2022-23 to 2025-26, about 2.4 million rows
+- Team and player box scores for the same seasons
 - Collected with [nba_api](https://github.com/swar/nba_api) and saved as Parquet
 
 | Season | Used for |
 |---|---|
-| 2021-22 | Elo warm-up (final scores only) |
+| 2021-22 | Elo warm-up (no play-by-play) |
 | 2022-23, 2023-24 | Training |
 | 2024-25 | Calibration |
 | 2025-26 | Testing |
+| 2026-27 | Current ratings and live games only |
 
 ## Method
 
-1. Download and clean the play-by-play data.
-2. Build Elo ratings and rest days using only earlier games.
-3. Build in-game features: margin, time left, period and the 5 minute scoring run.
-4. Train logistic regression and LightGBM on the training seasons.
-5. Calibrate LightGBM on 2024-25.
+1. Download and clean the data.
+2. Build the pre-game inputs using only earlier games: Elo, net rating over the last 10 games, rest days, and the usual fantasy points of regular players who are out.
+3. Train a pre-game logistic model on those inputs.
+4. Put its forecast into the in-game model with the margin, time left and team fouls. The forecast counts less as time runs out.
+5. Train LightGBM on the same information to compare, and calibrate it on 2024-25.
 6. Test on every game from 2025-26.
+
+I chose the inputs and model settings using 2023-24 and 2024-25, not the test season. An earlier version of this project was also tested on 2025-26 and scored 0.162.
 
 ### What drives the prediction
 
-Early in the game, team strength matters about as much as the score. By the last two minutes, the score and time left make up 87% of the prediction and team strength is down to 9%.
+These are SHAP values from the LightGBM model. Early in the game, the pre-game forecast matters almost as much as the score. By the last two minutes, the score and time left make up 92% of the prediction. Team fouls stay under 3%.
 
-![SHAP by time left](data/results/plots/shap_by_time.png)
+![SHAP by time left](data/results/shap_by_time.png)
 
 ## Bugs I fixed
 
-- **Later scores leaking into earlier plays.** Some plays are numbered out of order in the NBA data, so filling in missing scores copied later scores backwards. This changed about 1% of rows. I found it after the first test run, fixed the order, added a data check, and retrained with the same model settings. The Brier scores changed by less than 0.001.
-- **Slow training run.** A 6 hour run was almost all bootstrap, not model training. Adding up the error once per game cut the full run to about 40 seconds with the same results.
+- **Later scores leaking into earlier plays.** Some plays are numbered out of order in the NBA data, so filling in missing scores copied later scores backwards. This changed about 1% of rows. I fixed the order, added a data check and retrained.
+- **LightGBM overfitting early in games.** It memorized team ratings and rest days from the training games and did worse than Elo before tip-off. Giving it one pre-game forecast and simpler trees fixed most of it.
+- **Slow training run.** A 6 hour run was almost all bootstrap, not model training. Adding up the error once per game cut it to about a minute.
 
-## Project layout
+## Files
 
-| Folder | What is in it |
+| File | What is in it |
 |---|---|
-| `src/` | Data pipeline, features, training and evaluation |
-| `sql/` | 10 queries that run on the Parquet files with DuckDB |
-| `notebooks/` | Analysis with tables and charts |
-| `app/` | Streamlit app with game replay and pre-game forecast |
-| `scripts/` | Data checks and the training speed test |
+| `app/app.py` | Streamlit app |
+| `src/data.py` | Downloads, tables, live games and app files |
+| `src/features.py` | Every model input |
+| `src/model.py` | Training, testing and charts |
+| `queries.sql` | 11 SQL queries that run with DuckDB |
+| `analysis.ipynb` | Analysis with tables and charts |
 
 ## How to run
 
@@ -87,25 +99,27 @@ pip install -r requirements.txt
 python -m streamlit run app/app.py
 
 # download the data and train, the download is slow
-python -m src.build_all_seasons
-python -m src.train_pipeline
-python -m src.build_deploy_data
+python -m src.data
+python -m src.model
 
-# add this season's results to the team ratings
-python -m src.update_ratings
+# update the ratings, players and standings in the app
+python -m src.data update
+
+# check saved live predictions against the real results
+python -m src.data score
 
 # run the sql queries
-python -m src.run_sql
+python -m src.data sql
 ```
 
 ## Limitations
 
-- LightGBM overfits early in games. Before tip-off it does worse than Elo, so the app uses Elo for the pre-game forecast.
-- The model does not know about injuries, lineups, possession or trades.
-- Predictions are not forced to 0% or 100% when the game ends.
+- The missing player input uses who really played, which is only known close to tip-off. Healthy players who were rested or benched count as missing too.
+- A player who has been out for more than 10 team games stops counting as missing, because the team's recent results already show it.
+- It does not know who is on the court, foul trouble or injuries during the game.
 - In overtime, time left only counts the current overtime period.
-- The pre-game ratings only change when `src/update_ratings.py` is run again. The app shows the date they go up to.
-- Calibration used one season and testing used one season, so results could differ in other years.
+- The ratings and standings only change when the update command is run. The app shows the date they go up to.
+- Testing used one season, so results could differ in other years.
 - It only uses regular season games, not playoffs.
 - It will not beat professional models.
 - `nba_api` uses unofficial NBA endpoints that can change or stop working.

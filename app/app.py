@@ -1,4 +1,6 @@
+import importlib.util
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import altair as alt
@@ -9,36 +11,32 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.elo import expected_home_win_prob
-from src.predict import FEATURES, apply_calibrator
+from src.features import PREGAME_FEATURES, WIN_FEATURES, add_pregame, pregame_row
 
-deploy_dir = ROOT / "data" / "deploy"
-model_dir = ROOT / "data" / "models"
+DEPLOY = ROOT / "data" / "deploy"
 
 st.set_page_config(page_title="NBA Win Probability", layout="wide")
 st.title("NBA Win Probability")
 
-
-@st.cache_data
-def load_data():
-    # small files so the app can run on free hosting
-    plays = pd.read_parquet(deploy_dir / "replay_sample.parquet")
-    schedule = pd.read_parquet(deploy_dir / "test_schedule.parquet")
-    elo = pd.read_parquet(deploy_dir / "team_elo_snapshot.parquet")
-    return plays, schedule, elo
+# small files so the app can run on free hosting
+teams = pd.read_parquet(DEPLOY / "teams.parquet").set_index("team")
+players = pd.read_parquet(DEPLOY / "players.parquet")
 
 
 @st.cache_resource
 def load_models():
-    lgbm = joblib.load(model_dir / "lgbm_model.joblib")
-    calibrator = joblib.load(model_dir / "calibrator.joblib")
-    return lgbm, calibrator
+    return joblib.load(DEPLOY / "models.joblib")
 
 
-def predict_home_win(df):
-    lgbm, calibrator = load_models()
-    raw = lgbm.predict_proba(df[FEATURES])[:, 1]
-    return apply_calibrator(calibrator, raw)
+def predict_plays(plays):
+    models = load_models()
+    plays = add_pregame(plays, models["pregame"])
+    plays["prob_home"] = models["win"].predict_proba(plays[WIN_FEATURES])[:, 1]
+    return plays
+
+
+def predict_pregame(row):
+    return load_models()["pregame"].predict_proba(row[PREGAME_FEATURES])[0, 1]
 
 
 def format_clock(seconds):
@@ -50,9 +48,9 @@ def format_period(period):
     return f"Q{period}" if period <= 4 else f"OT{period - 4}"
 
 
-def win_chart(game, home, away, winner):
+def win_chart(plays, home, away, winner=None):
     # keep the last play at each clock time
-    line = game.groupby("game_elapsed", as_index=False).tail(1)
+    line = plays.groupby("game_elapsed", as_index=False).tail(1)
     data = pd.DataFrame(
         {
             "minutes": line["game_elapsed"] / 60,
@@ -60,15 +58,11 @@ def win_chart(game, home, away, winner):
             away: 1 - line["prob_home"],
         }
     ).melt("minutes", var_name="team", value_name="prob")
-
     last_minute = data["minutes"].max()
-    y = alt.Y(
-        "prob:Q",
-        title="Win probability",
-        scale=alt.Scale(domain=[0, 1]),
-        axis=alt.Axis(format="%"),
-    )
-    lines = (
+
+    # leave the full 48 minutes open during a live game
+    end = last_minute + 4 if winner else max(48, last_minute + 1)
+    chart = (
         alt.Chart(data)
         .mark_line()
         .encode(
@@ -76,9 +70,14 @@ def win_chart(game, home, away, winner):
                 "minutes:Q",
                 title="Minutes played",
                 axis=alt.Axis(values=[0, 12, 24, 36, 48, 53, 58, 63]),
-                scale=alt.Scale(domain=[0, last_minute + 4], nice=False),
+                scale=alt.Scale(domain=[0, end], nice=False),
             ),
-            y=y,
+            y=alt.Y(
+                "prob:Q",
+                title="Win probability",
+                scale=alt.Scale(domain=[0, 1]),
+                axis=alt.Axis(format="%"),
+            ),
             color=alt.Color(
                 "team:N",
                 title="Team",
@@ -91,28 +90,50 @@ def win_chart(game, home, away, winner):
             ],
         )
     )
+    if winner:
+        # mark who really won at the end of the game
+        result = alt.Chart(
+            pd.DataFrame({"minutes": [last_minute], "prob": [1.0], "label": [f"{winner} won"]})
+        )
+        chart += result.mark_point(size=120, filled=True, color="green").encode(
+            x="minutes:Q", y="prob:Q"
+        )
+        chart += result.mark_text(align="left", dx=10, dy=4, color="green").encode(
+            x="minutes:Q", y="prob:Q", text="label:N"
+        )
+    return chart.properties(height=380)
 
-    # mark who really won at the end of the game
-    result = alt.Chart(
-        pd.DataFrame({"minutes": [last_minute], "prob": [1.0], "label": [f"{winner} won"]})
+
+def show_plays(plays, home, away):
+    st.subheader("Play by play")
+    periods = [format_period(p) for p in sorted(plays["period"].unique())]
+    choice = st.radio("Show", ["All"] + periods, horizontal=True)
+    table = pd.DataFrame(
+        {
+            "Quarter": plays["period"].map(format_period),
+            "Time left": plays["clock_seconds"].map(format_clock),
+            away: plays["away_score"].astype(int),
+            home: plays["home_score"].astype(int),
+            f"{away} fouls": plays["away_team_fouls"].astype(int),
+            f"{home} fouls": plays["home_team_fouls"].astype(int),
+            f"{home} win %": (plays["prob_home"] * 100).round(1),
+            "Play": plays["description"],
+        }
     )
-    point = result.mark_point(size=120, filled=True, color="green").encode(
-        x="minutes:Q", y="prob:Q"
-    )
-    label = result.mark_text(align="left", dx=10, dy=4, color="green").encode(
-        x="minutes:Q", y="prob:Q", text="label:N"
-    )
-    return (lines + point + label).properties(height=380)
+    if choice != "All":
+        table = table[table["Quarter"] == choice]
+    st.caption(f"{len(table)} plays. Fouls are team fouls in that quarter and stop at 5.")
+    st.dataframe(table, width="stretch", height=450, hide_index=True)
 
 
-def show_replay(plays, schedule):
+def show_replay():
     st.write(
         "Pick a finished game to see how each team's chance of winning changed "
         "after every play. The model only sees the game up to that play."
     )
-
-    games = schedule[schedule["game_id"].isin(plays["game_id"])]
-    games = games.sort_values("game_date", ascending=False).set_index("game_id")
+    replay = pd.read_parquet(DEPLOY / "replay.parquet")
+    games = replay.drop_duplicates("game_id").sort_values("game_date", ascending=False)
+    games = games.set_index("game_id")
     game_id = st.sidebar.selectbox(
         "Game",
         games.index,
@@ -122,11 +143,9 @@ def show_replay(plays, schedule):
         ),
     )
 
-    game = plays[plays["game_id"] == game_id].sort_values("actionId").copy()
-    game["prob_home"] = predict_home_win(game)
-    home = game["home_team"].iloc[0]
-    away = game["away_team"].iloc[0]
-    last = game.iloc[-1]
+    plays = predict_plays(replay[replay["game_id"] == game_id].sort_values("actionId"))
+    last = plays.iloc[-1]
+    home, away = last["home_team"], last["away_team"]
     winner = home if last["home_win"] == 1 else away
 
     st.subheader(f"{away} at {home}")
@@ -134,63 +153,219 @@ def show_replay(plays, schedule):
         f"Final score: **{away} {int(last['away_score'])}, "
         f"{home} {int(last['home_score'])}**"
     )
-    st.altair_chart(win_chart(game, home, away, winner), width="stretch")
+    st.altair_chart(win_chart(plays, home, away, winner), width="stretch")
+    show_plays(plays, home, away)
 
-    st.subheader("Play by play")
-    periods = [format_period(p) for p in sorted(game["period"].unique())]
-    choice = st.radio("Show", ["All"] + periods, horizontal=True)
 
-    table = pd.DataFrame(
-        {
-            "Quarter": game["period"].map(format_period),
-            "Time left": game["clock_seconds"].map(format_clock),
-            away: game["away_score"].astype(int),
-            home: game["home_score"].astype(int),
-            f"{home} win %": (game["prob_home"] * 100).round(1),
-            "Play": game["description"],
-        }
+def pick_missing(team, side):
+    # start with whoever missed the last game then let people change it
+    roster = players[players["team_id"] == teams.loc[team, "team_id"]]
+    left = roster[roster["left_team"]]
+    roster = roster[~roster["left_team"]].set_index("player")
+    out = st.multiselect(
+        f"{team} players who are out",
+        roster.index,
+        default=list(roster.index[roster["missed_last_game"]]),
+        key=f"{side}_{team}",
     )
-    if choice != "All":
-        table = table[table["Quarter"] == choice]
-    st.caption(f"{len(table)} plays")
-    st.dataframe(table, width="stretch", height=450, hide_index=True)
+    return roster.loc[out, "value"].sum() + left["value"].sum()
 
 
-def show_pregame(elo):
+def show_pregame():
     st.write(
-        "Pick two teams to see who is favored before the game starts. This uses "
-        "Elo ratings, which go up when a team wins and down when it loses."
+        "Pick two teams and who is out to see who is favored before the game starts. "
+        "This uses Elo ratings, how each team played in its last 10 games, "
+        "missing players and rest."
     )
+    names = sorted(teams.index)
+    home = st.sidebar.selectbox("Home team", names, index=names.index("BOS"))
+    away = st.sidebar.selectbox("Away team", [t for t in names if t != home])
 
-    ratings = elo.set_index("team")["elo"]
-    teams = sorted(ratings.index)
-    home = st.sidebar.selectbox("Home team", teams, index=teams.index("BOS"))
-    away = st.sidebar.selectbox("Away team", [t for t in teams if t != home])
+    left, right = st.columns(2)
+    with left:
+        home_out = pick_missing(home, "home")
+        home_tired = st.checkbox(f"{home} played yesterday")
+    with right:
+        away_out = pick_missing(away, "away")
+        away_tired = st.checkbox(f"{away} played yesterday")
 
-    # elo beats lightgbm before tip off so use elo here
-    prob = expected_home_win_prob(ratings[home], ratings[away])
-
+    row = pregame_row(
+        teams.loc[home],
+        teams.loc[away],
+        home_out,
+        away_out,
+        1 if home_tired else 2,
+        1 if away_tired else 2,
+    )
+    prob = predict_pregame(row)
     st.subheader(f"{away} at {home}")
     left, right = st.columns(2)
     left.metric(f"{home} win probability", f"{prob:.0%}")
     right.metric(f"{away} win probability", f"{1 - prob:.0%}")
     st.caption(
-        f"Ratings include games through {elo['as_of_date'].iloc[0]}. "
-        "They do not know about injuries or trades."
+        f"Data goes through {teams['as_of'].iloc[0]}. The players already picked are "
+        "the ones who missed their team's last game, so check the injury news."
     )
 
-    st.write("Team ratings (1500 is average)")
-    table = elo[["team", "elo"]].rename(columns={"team": "Team", "elo": "Elo"})
-    st.dataframe(table.round(0), hide_index=True)
+
+def show_standings():
+    st.write(f"Standings through {teams['as_of'].iloc[0]}.")
+    names = {
+        "rank": "Rank",
+        "full_name": "Team",
+        "wins": "W",
+        "losses": "L",
+        "win_pct": "Win %",
+        "games_back": "GB",
+        "last_10": "Last 10",
+        "streak": "Streak",
+        "elo": "Elo",
+        "net_rating": "Net rating",
+    }
+    table = teams.assign(full_name=teams["city"] + " " + teams["name"]).round(
+        {"elo": 0, "net_rating": 1, "win_pct": 3}
+    )
+    for tab, conference in zip(st.tabs(["East", "West"]), ["East", "West"]):
+        part = table[table["conference"] == conference].sort_values("rank")
+        tab.dataframe(
+            part[list(names)].rename(columns=names), hide_index=True, height=565
+        )
+    st.caption(
+        "Elo is team strength with 1500 as average. Net rating is points won or lost "
+        "by per 100 possessions over the last 10 games."
+    )
 
 
-plays, schedule, elo = load_data()
-mode = st.sidebar.selectbox("Mode", ["Replay past game", "Pre-game forecast"])
+@st.cache_data(ttl=300)
+def inactive_players(game_id):
+    from src.data import get_inactive_players
 
-if mode == "Replay past game":
-    show_replay(plays, schedule)
-else:
-    show_pregame(elo)
+    return get_inactive_players(game_id)
+
+
+def live_pregame(game):
+    # ratings and who is out for one of todays games
+    from src.data import nba_today
+
+    inactive = inactive_players(game["game_id"])
+    out, rest, names = {}, {}, {}
+    for side in ["home", "away"]:
+        team = teams.loc[game[f"{side}_team"]]
+        roster = players[players["team_id"] == team["team_id"]]
+        # use the last game until the nba posts who is out
+        is_out = roster["player_id"].isin(inactive) if inactive else roster["missed_last_game"]
+        out[side] = roster.loc[is_out | roster["left_team"], "value"].sum()
+        names[side] = roster.loc[is_out & ~roster["left_team"], "player"].tolist()
+        days = (pd.Timestamp(nba_today()) - pd.Timestamp(team["last_game"])).days
+        rest[side] = min(max(days, 0), 7)
+    row = pregame_row(
+        teams.loc[game["home_team"]],
+        teams.loc[game["away_team"]],
+        out["home"],
+        out["away"],
+        rest["home"],
+        rest["away"],
+    )
+    return row, names, bool(inactive)
+
+
+@st.fragment(run_every=20)
+def show_live_game(game_id):
+    # runs again every 20 seconds
+    from src.data import get_live_plays, get_todays_games, save_live_prediction
+
+    try:
+        games = get_todays_games().set_index("game_id", drop=False)
+        game = games.loc[game_id].to_dict()
+        row, names, posted = live_pregame(game)
+        plays = get_live_plays(game)
+    except Exception as error:
+        st.warning(f"The NBA site did not answer, trying again soon ({type(error).__name__}).")
+        return
+
+    home, away = game["home_team"], game["away_team"]
+    st.subheader(f"{away} at {home}: {game['status']}")
+
+    if len(plays) == 0:
+        prob = predict_pregame(row)
+        st.write("The game has not started, so this is the pre-game forecast.")
+    else:
+        plays = predict_plays(plays.assign(**row.iloc[0].to_dict()))
+        last = plays.iloc[-1]
+        prob = last["prob_home"]
+        st.write(f"**{away} {int(last['away_score'])}, {home} {int(last['home_score'])}**")
+
+    left, right = st.columns(2)
+    left.metric(f"{home} win probability", f"{prob:.0%}")
+    right.metric(f"{away} win probability", f"{1 - prob:.0%}")
+    source = "NBA inactive list" if posted else "missed the last game, tonight's list is not out yet"
+    for side, team in [("away", away), ("home", home)]:
+        st.caption(f"{team} out ({source}): {', '.join(names[side]) or 'no regular players'}")
+
+    if len(plays) > 0:
+        winner = None
+        if game["state"] == 3:
+            winner = home if last["home_score"] > last["away_score"] else away
+        st.altair_chart(win_chart(plays, home, away, winner), width="stretch")
+        show_plays(plays.iloc[::-1], home, away)
+
+    # save each live prediction so it can be checked later
+    if game["state"] == 2 and len(plays) > 0:
+        save_live_prediction(
+            {
+                "time": datetime.now().isoformat(timespec="seconds"),
+                "game_id": game_id,
+                "home_team": home,
+                "away_team": away,
+                "period": int(last["period"]),
+                "clock_seconds": last["clock_seconds"],
+                "home_score": int(last["home_score"]),
+                "away_score": int(last["away_score"]),
+                "home_prob": round(float(prob), 4),
+            }
+        )
+    st.caption(f"Updated {datetime.now():%I:%M:%S %p}")
+
+
+def show_live():
+    from src.data import get_todays_games, update_app_files
+
+    if st.sidebar.button("Update ratings and standings"):
+        with st.spinner("Getting the latest results"):
+            update_app_files()
+        st.rerun()
+
+    st.write("Follow one of today's games. The page updates every 20 seconds.")
+    st.caption(f"Team ratings go through {teams['as_of'].iloc[0]}.")
+    try:
+        games = get_todays_games().set_index("game_id")
+    except Exception as error:
+        st.warning(f"Could not get today's games ({type(error).__name__}).")
+        return
+    if len(games) == 0:
+        st.info("No games today.")
+        return
+    game_id = st.sidebar.selectbox(
+        "Game",
+        games.index,
+        format_func=lambda g: (
+            f"{games.loc[g, 'away_team']} @ {games.loc[g, 'home_team']} "
+            f"({games.loc[g, 'status'].strip()})"
+        ),
+    )
+    show_live_game(game_id)
+
+
+pages = {
+    "Replay past game": show_replay,
+    "Pre-game forecast": show_pregame,
+    "Standings": show_standings,
+}
+# the nba site blocks cloud servers so live mode only shows up on my computer
+if importlib.util.find_spec("nba_api"):
+    pages["Live game"] = show_live
+
+pages[st.sidebar.selectbox("Mode", list(pages))]()
 
 st.caption(
     "Not a betting tool. Not affiliated with the NBA. "
